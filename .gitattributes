@@ -1,3 +1,0 @@
-*.sh text eol=lf
-deploy/cron/* text eol=lf
-.env.production.example text eol=lf

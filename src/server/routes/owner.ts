@@ -1,0 +1,287 @@
+/**
+ * Rotas do dono — painel, PIN, agendamentos, cadastros e caixa.
+ *
+ * O PIN (setup/login/status) é público por necessidade; o resto passa
+ * pela guarda do index.ts e exige login (Access, PIN ou modo piloto).
+ * `requireOwnerStrict` vale para /api/owner/* quando o Access está
+ * configurado: só o JWT do Access entra.
+ */
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, accessConfigured } from "../lib/auth.ts";
+import { getSettings } from "../lib/settings.ts";
+import { createBooking, cancelBooking } from "../lib/create-booking.ts";
+import {
+  getBooking, listBookingsForDate, caixaDoDia, resumoDoDia,
+  canTransition, calcularComissao, promoverListaEspera,
+} from "../lib/bookings.ts";
+import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente } from "../lib/lembretes.ts";
+import { ensureSeeded } from "../seed.ts";
+
+export const ownerRoutes = new Hono();
+
+function todayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function guard(c: Parameters<typeof requireOwner>[0]) {
+  const owner = await requireOwner(c);
+  if (!owner) return null;
+  return owner;
+}
+
+/* ---------- PIN do dono ---------- */
+
+ownerRoutes.post("/api/owner/setup", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) {
+    const status = result.error?.includes("já criado") ? 409 : 400;
+    return c.json({ error: result.error }, status);
+  }
+  return c.json({ ok: true });
+});
+
+ownerRoutes.post("/api/owner/login", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  return c.json({ ok: true, token: result.token, tenant });
+});
+
+ownerRoutes.get("/api/owner/status", async (c) => {
+  const tenant = tenantId(c);
+  const hasPin = await ownerHasPin(c, tenant);
+  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+});
+
+ownerRoutes.get("/api/owner/me", async (c) => {
+  const owner = await requireOwnerStrict(c);
+  if (!owner) return c.json({ error: "Login necessário." }, 401);
+  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+});
+
+/* ---------- Resumo e caixa ---------- */
+
+ownerRoutes.get("/api/owner/resumo", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const data = c.req.query("data") ?? todayISO();
+  const resumo = await resumoDoDia(tenant, data);
+  const settings = await getSettings(tenant);
+  return c.json({ ...resumo, shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Consultório Piloto" });
+});
+
+ownerRoutes.get("/api/owner/caixa", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const data = c.req.query("data") ?? todayISO();
+  const caixa = await caixaDoDia(tenant, data);
+  return c.json(caixa);
+});
+
+/* ---------- Agendamentos ---------- */
+
+ownerRoutes.get("/api/owner/agendamentos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const data = c.req.query("data");
+  const status = c.req.query("status");
+  const pacienteId = Number(c.req.query("paciente_id") ?? 0);
+  let rows;
+  if (data) {
+    rows = await listBookingsForDate(tenant, data);
+  } else if (pacienteId > 0) {
+    rows = await query(
+      `SELECT b.*, c.name as paciente_name, c.phone as paciente_phone, s.name as tipo_name, st.name as profissional_name
+       FROM agendamentos b LEFT JOIN pacientes c ON c.id = b.paciente_id
+       LEFT JOIN tipos_consulta s ON s.id = b.tipo_id LEFT JOIN profissionais st ON st.id = b.profissional_id
+       WHERE b.tenant_id = ? AND b.paciente_id = ? ORDER BY b.scheduled_date DESC, b.start_time DESC`,
+      [tenant, pacienteId],
+    );
+  } else {
+    rows = await query(
+      `SELECT b.*, c.name as paciente_name, c.phone as paciente_phone, s.name as tipo_name, st.name as profissional_name
+       FROM agendamentos b LEFT JOIN pacientes c ON c.id = b.paciente_id
+       LEFT JOIN tipos_consulta s ON s.id = b.tipo_id LEFT JOIN profissionais st ON st.id = b.profissional_id
+       WHERE b.tenant_id = ? ORDER BY b.scheduled_date DESC, b.start_time DESC LIMIT 200`,
+      [tenant],
+    );
+  }
+  if (status) rows = rows.filter((r: { status: string }) => r.status === status);
+  return c.json({ agendamentos: rows });
+});
+
+ownerRoutes.get("/api/owner/agendamentos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const booking = await getBooking(tenant, Number(c.req.param("id")));
+  if (!booking) return c.json({ error: "Agendamento não encontrado." }, 404);
+  return c.json({ ...booking });
+});
+
+ownerRoutes.post("/api/owner/agendamentos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as {
+    nome?: string; telefone?: string; email?: string; tipo_id?: number;
+    profissional_id?: number; data?: string; hora?: string; observacoes?: string;
+  } | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const result = await createBooking(
+    {
+      tenant,
+      nome: body.nome ?? "",
+      telefone: body.telefone ?? "",
+      email: body.email ?? "",
+      aulaId: Number(body.tipo_id ?? 0),
+      profissionalId: Number(body.profissional_id ?? 0),
+      data: String(body.data ?? ""),
+      hora: String(body.hora ?? ""),
+      observacoes: body.observacoes ?? "",
+      termoAceito: true,
+      origem: "painel",
+    },
+    (c.env ?? {}) as Record<string, unknown>,
+  );
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  const settings = await getSettings(tenant);
+  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Consultório Piloto";
+  const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
+  if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
+  return c.json({ ok: true, identifier: result.identifier, lista_espera: result.listaEspera }, 201);
+});
+
+ownerRoutes.patch("/api/owner/agendamentos/:id/status", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const body = await c.req.json().catch(() => null) as { status?: string; forma_pagamento?: string } | null;
+  const to = String(body?.status ?? "");
+  const booking = await getBooking(tenant, id);
+  if (!booking) return c.json({ error: "Agendamento não encontrado." }, 404);
+  if (!canTransition(booking.status, to)) {
+    return c.json({ error: `Não dá para mudar de ${booking.status} para ${to}.` }, 400);
+  }
+  if (to === "concluido") {
+    const forma = String(body?.forma_pagamento ?? "").trim();
+    if (!forma) return c.json({ error: "Informe a forma de pagamento para concluir." }, 400);
+    const profissional = await get<{ comissao_percent: number }>(
+      "SELECT comissao_percent FROM profissionais WHERE id = ? AND tenant_id = ?",
+      [booking.profissional_id, tenant],
+    );
+    const comissao = calcularComissao(booking.total, profissional?.comissao_percent ?? 0);
+    await run(
+      "UPDATE agendamentos SET status = 'concluido', forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+      [forma, comissao, id, tenant],
+    );
+    await cancelarFilaPendente(tenant, id);
+  } else if (to === "cancelado") {
+    await cancelBooking(tenant, id);
+    await cancelarFilaPendente(tenant, id);
+    await promoverListaEspera(tenant, booking.tipo_id, booking.profissional_id, booking.scheduled_date, booking.start_time);
+  } else {
+    await run(
+      "UPDATE agendamentos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+      [to, id, tenant],
+    );
+  }
+  const updated = await getBooking(tenant, id);
+  return c.json({ ok: true, booking: updated });
+});
+
+ownerRoutes.post("/api/owner/agendamentos/:id/sinal-confirmado", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const booking = await getBooking(tenant, id);
+  if (!booking) return c.json({ error: "Agendamento não encontrado." }, 404);
+  if (booking.sinal_status !== "pendente") {
+    return c.json({ error: "Este agendamento não tem sinal pendente." }, 400);
+  }
+  await run(
+    "UPDATE agendamentos SET sinal_status = 'confirmado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [id, tenant],
+  );
+  return c.json({ ok: true });
+});
+
+/* ---------- Cadastros ---------- */
+
+function crud(
+  table: string,
+  cols: string[],
+  required: string[],
+  defaults: Record<string, unknown> = {},
+  responseKey?: string,
+) {
+  const key = responseKey ?? table;
+  const r = new Hono();
+  r.get("/", async (c) => {
+    if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+    await ensureSeeded();
+    const tenant = tenantId(c);
+    const rows = await query(`SELECT * FROM ${table} WHERE tenant_id = ? ORDER BY id`, [tenant]);
+    return c.json({ [key]: rows });
+  });
+  r.post("/", async (c) => {
+    if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+    const tenant = tenantId(c);
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    if (!body) return c.json({ error: "Dados inválidos." }, 400);
+    for (const col of required) {
+      if (body[col] === undefined || body[col] === null || String(body[col]).trim() === "") {
+        return c.json({ error: `Informe ${col}.` }, 400);
+      }
+    }
+    const values = cols.map((col) => body[col] ?? defaults[col] ?? null);
+    const res = await run(
+      `INSERT INTO ${table} (tenant_id, ${cols.join(", ")}) VALUES (?, ${cols.map(() => "?").join(", ")})`,
+      [tenant, ...values],
+    );
+    return c.json({ ok: true, id: Number(res.lastInsertRowid) }, 201);
+  });
+  r.put("/:id", async (c) => {
+    if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+    const tenant = tenantId(c);
+    const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    if (!body) return c.json({ error: "Dados inválidos." }, 400);
+    const sets = cols.filter((col) => body[col] !== undefined).map((col) => `${col} = ?`);
+    if (sets.length === 0) return c.json({ error: "Nada para atualizar." }, 400);
+    const values = cols.filter((col) => body[col] !== undefined).map((col) => body[col]);
+    await run(
+      `UPDATE ${table} SET ${sets.join(", ")}, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
+      [...values, Number(c.req.param("id")), tenant],
+    );
+    return c.json({ ok: true });
+  });
+  r.delete("/:id", async (c) => {
+    if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+    const tenant = tenantId(c);
+    await run(`DELETE FROM ${table} WHERE id = ? AND tenant_id = ?`, [Number(c.req.param("id")), tenant]);
+    return c.json({ ok: true });
+  });
+  return r;
+}
+
+ownerRoutes.route("/api/owner/pacientes", crud("pacientes", ["name", "email", "phone", "nao_receber_whatsapp"], ["name", "phone"], { email: "", nao_receber_whatsapp: 0 }));
+ownerRoutes.route("/api/owner/profissionais", crud("profissionais", ["name", "email", "title", "registro", "color", "comissao_percent"], ["name"], { email: "", title: "", registro: "", color: "#12663D", comissao_percent: 0 }));
+ownerRoutes.route("/api/owner/tipos", crud("tipos_consulta", ["name", "description", "duration", "price", "capacidade", "color", "category"], ["name"], { description: "", color: "#12663D", category: "consulta", capacidade: 1 }, "tipos"));
+
+ownerRoutes.post("/api/owner/pacientes/:id/opt-out", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const pacienteId = Number(c.req.param("id"));
+  const body = await c.req.json().catch(() => null) as { nao_receber_whatsapp?: boolean } | null;
+  await run(
+    "UPDATE pacientes SET nao_receber_whatsapp = ? WHERE id = ? AND tenant_id = ?",
+    [body?.nao_receber_whatsapp ? 1 : 0, pacienteId, tenant],
+  );
+  return c.json({ ok: true });
+});
