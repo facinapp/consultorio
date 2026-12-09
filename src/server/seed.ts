@@ -1,7 +1,7 @@
 /**
  * Seed do piloto consultório — dados de exemplo em PT-BR, sem dado real.
  *
- * Profissionais, tipos de consulta, produtos e pacotes de exemplo. O seed
+ * Profissionais e tipos de consulta de exemplo. O seed
  * só insere quando a tabela está vazia no D1 inteiro (piloto) ou quando o
  * tenant novo não tem profissionais (seedTenant, cadastro).
  * Sample data must never fail a request; retry on the next one.
@@ -32,22 +32,6 @@ const PACIENTES: ReadonlyArray<readonly [number, string, string, string]> = [
   [4, "Diego Ferreira", "", "(81) 96644-5566"],
 ];
 
-/** [id, name, brand, category, price, cost, stock] */
-const PRODUTOS: ReadonlyArray<readonly [number, string, string, string, number, number, number]> = [
-  [1, "Máscara cirúrgica (caixa 50)", "Consultório", "insumo", 24.9, 12, 20],
-  [2, "Álcool em gel 70% 500ml", "Consultório", "insumo", 18.9, 9, 30],
-  [3, "Luva procedimento (caixa 100)", "Consultório", "insumo", 32.9, 16, 15],
-  [4, "Termômetro digital", "Consultório", "equipamento", 49.9, 25, 8],
-  [5, "Atestado (bloco 50 folhas)", "Consultório", "papelaria", 14.9, 6, 25],
-];
-
-/** [id, nome, aulas_inclusas, preco, validade_dias, ativo] */
-const PACOTES: ReadonlyArray<readonly [number, string, number, number, number, number]> = [
-  [1, "Pacote 4 consultas", 4, 520, 60, 1],
-  [2, "Pacote 8 consultas", 8, 960, 90, 1],
-  [3, "Pacote 12 consultas", 12, 1320, 120, 1],
-];
-
 async function seedIfEmpty(
   table: string,
   cols: string[],
@@ -76,16 +60,14 @@ export async function ensureSeeded(): Promise<void> {
       TIPOS,
     );
     await seedIfEmpty("pacientes", ["id", "name", "email", "phone"], PACIENTES);
-    await seedIfEmpty("produtos", ["id", "name", "brand", "category", "price", "cost", "stock"], PRODUTOS);
-    await seedIfEmpty("pacotes", ["id", "nome", "aulas_inclusas", "preco", "validade_dias", "ativo"], PACOTES);
   } catch {
     // Sample data must never fail a request; retry on the next one.
   }
 }
 
 /**
- * Seed de um tenant novo (cadastro): os mesmos profissionais, tipos,
- * produtos e pacotes de exemplo do piloto, com o tenant_id do novo tenant
+ * Seed de um tenant novo (cadastro): os mesmos profissionais e tipos
+ * de exemplo do piloto, com o tenant_id do novo tenant
  * e ids próprios (autoincremento). Idempotente: se o tenant já tem
  * profissionais, não faz nada.
  */
@@ -104,18 +86,6 @@ export async function seedTenant(tenant: string): Promise<void> {
     await run(
       "INSERT INTO tipos_consulta (tenant_id, name, description, duration, price, capacidade, color, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       [tenant, name, description, duration, price, capacidade, color, category],
-    );
-  }
-  for (const [, name, brand, category, price, cost, stock] of PRODUTOS) {
-    await run(
-      "INSERT INTO produtos (tenant_id, name, brand, category, price, cost, stock) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [tenant, name, brand, category, price, cost, stock],
-    );
-  }
-  for (const [, nome, aulasInclusas, preco, validadeDias, ativo] of PACOTES) {
-    await run(
-      "INSERT INTO pacotes (tenant_id, nome, aulas_inclusas, preco, validade_dias, ativo) VALUES (?, ?, ?, ?, ?, ?)",
-      [tenant, nome, aulasInclusas, preco, validadeDias, ativo],
     );
   }
   await run(

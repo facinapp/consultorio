@@ -1,6 +1,5 @@
 /**
- * Rotas do dono — painel, PIN, agendamentos, cadastros, pacotes,
- * assinaturas, produtos e caixa.
+ * Rotas do dono — painel, PIN, agendamentos, cadastros e caixa.
  *
  * O PIN (setup/login/status) é público por necessidade; o resto passa
  * pela guarda do index.ts e exige login (Access, PIN ou modo piloto).
@@ -123,12 +122,7 @@ ownerRoutes.get("/api/owner/agendamentos/:id", async (c) => {
   const tenant = tenantId(c);
   const booking = await getBooking(tenant, Number(c.req.param("id")));
   if (!booking) return c.json({ error: "Agendamento não encontrado." }, 404);
-  const produtos = await query(
-    `SELECT ap.*, p.name as produto_name FROM agendamento_produtos ap
-     LEFT JOIN produtos p ON p.id = ap.produto_id WHERE ap.tenant_id = ? AND ap.agendamento_id = ?`,
-    [tenant, booking.id],
-  );
-  return c.json({ ...booking, produtos });
+  return c.json({ ...booking });
 });
 
 ownerRoutes.post("/api/owner/agendamentos", async (c) => {
@@ -218,37 +212,6 @@ ownerRoutes.post("/api/owner/agendamentos/:id/sinal-confirmado", async (c) => {
   return c.json({ ok: true });
 });
 
-ownerRoutes.post("/api/owner/agendamentos/:id/produtos", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const id = Number(c.req.param("id"));
-  const body = await c.req.json().catch(() => null) as {
-    produto_id?: number; quantidade?: number; forma_pagamento?: string;
-  } | null;
-  const produtoId = Number(body?.produto_id ?? 0);
-  const quantidade = Number(body?.quantidade ?? 1);
-  const forma = String(body?.forma_pagamento ?? "").trim();
-  if (!Number.isInteger(produtoId) || produtoId <= 0) return c.json({ error: "Escolha o produto." }, 400);
-  if (!Number.isInteger(quantidade) || quantidade <= 0) return c.json({ error: "Quantidade inválida." }, 400);
-  if (!forma) return c.json({ error: "Informe a forma de pagamento." }, 400);
-  const booking = await getBooking(tenant, id);
-  if (!booking) return c.json({ error: "Agendamento não encontrado." }, 404);
-  const produto = await get<{ id: number; price: number; stock: number }>(
-    "SELECT id, price, stock FROM produtos WHERE id = ? AND tenant_id = ?", [produtoId, tenant],
-  );
-  if (!produto) return c.json({ error: "Produto não encontrado." }, 404);
-  if (produto.stock < quantidade) return c.json({ error: "Estoque insuficiente." }, 409);
-  await run(
-    "UPDATE produtos SET stock = stock - ? WHERE id = ? AND tenant_id = ?",
-    [quantidade, produtoId, tenant],
-  );
-  await run(
-    "INSERT INTO agendamento_produtos (tenant_id, agendamento_id, produto_id, quantidade, preco_unitario, forma_pagamento) VALUES (?, ?, ?, ?, ?, ?)",
-    [tenant, id, produtoId, quantidade, produto.price, forma],
-  );
-  return c.json({ ok: true }, 201);
-});
-
 /* ---------- Cadastros ---------- */
 
 function crud(
@@ -307,104 +270,9 @@ function crud(
   return r;
 }
 
-ownerRoutes.route("/api/owner/pacientes", crud("pacientes", ["name", "email", "phone", "nao_receber_whatsapp", "assinante", "assinatura_desde"], ["name", "phone"], { email: "", nao_receber_whatsapp: 0, assinante: 0, assinatura_desde: "" }));
+ownerRoutes.route("/api/owner/pacientes", crud("pacientes", ["name", "email", "phone", "nao_receber_whatsapp"], ["name", "phone"], { email: "", nao_receber_whatsapp: 0 }));
 ownerRoutes.route("/api/owner/profissionais", crud("profissionais", ["name", "email", "title", "registro", "color", "comissao_percent"], ["name"], { email: "", title: "", registro: "", color: "#12663D", comissao_percent: 0 }));
 ownerRoutes.route("/api/owner/tipos", crud("tipos_consulta", ["name", "description", "duration", "price", "capacidade", "color", "category"], ["name"], { description: "", color: "#12663D", category: "consulta", capacidade: 1 }, "tipos"));
-ownerRoutes.route("/api/owner/produtos", crud("produtos", ["name", "brand", "category", "price", "cost", "stock"], ["name"], { brand: "", category: "", price: 0, cost: 0, stock: 0 }));
-ownerRoutes.route("/api/owner/pacotes", crud("pacotes", ["nome", "aulas_inclusas", "preco", "validade_dias", "ativo"], ["nome"], { preco: 0, validade_dias: 30, ativo: 1 }));
-
-/* ---------- Pacotes e assinaturas do paciente ---------- */
-
-ownerRoutes.post("/api/owner/pacientes/:id/pacote", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const pacienteId = Number(c.req.param("id"));
-  const body = await c.req.json().catch(() => null) as { pacote_id?: number; forma_pagamento?: string } | null;
-  const pacoteId = Number(body?.pacote_id ?? 0);
-  const forma = String(body?.forma_pagamento ?? "").trim();
-  if (!Number.isInteger(pacoteId) || pacoteId <= 0) return c.json({ error: "Escolha o pacote." }, 400);
-  if (!forma) return c.json({ error: "Informe a forma de pagamento." }, 400);
-  const paciente = await get<{ id: number }>("SELECT id FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant]);
-  if (!paciente) return c.json({ error: "Paciente não encontrado." }, 404);
-  const pacote = await get<{ id: number; aulas_inclusas: number; validade_dias: number }>(
-    "SELECT id, aulas_inclusas, validade_dias FROM pacotes WHERE id = ? AND tenant_id = ?", [pacoteId, tenant],
-  );
-  if (!pacote) return c.json({ error: "Pacote não encontrado." }, 404);
-  const hoje = todayISO();
-  const valido = new Date(Date.now() + pacote.validade_dias * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  await run(
-    "INSERT INTO pacotes_pacientes (tenant_id, paciente_id, pacote_id, creditos_restantes, comprado_em, valido_ate, forma_pagamento) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [tenant, pacienteId, pacoteId, pacote.aulas_inclusas, hoje, valido, forma],
-  );
-  return c.json({ ok: true }, 201);
-});
-
-ownerRoutes.get("/api/owner/pacientes/:id/pacotes", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const rows = await query(
-    `SELECT pa.*, p.nome as pacote_nome FROM pacotes_pacientes pa
-     LEFT JOIN pacotes p ON p.id = pa.pacote_id
-     WHERE pa.tenant_id = ? AND pa.paciente_id = ? ORDER BY pa.comprado_em DESC`,
-    [tenant, Number(c.req.param("id"))],
-  );
-  return c.json({ pacotes: rows });
-});
-
-ownerRoutes.post("/api/owner/pacientes/:id/assinatura", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const pacienteId = Number(c.req.param("id"));
-  const body = await c.req.json().catch(() => null) as { aulas_mes?: number; preco_mensal?: number } | null;
-  const aulasMes = Number(body?.aulas_mes ?? 0);
-  const preco = Number(body?.preco_mensal ?? 0);
-  if (!Number.isInteger(aulasMes) || aulasMes < 0) return c.json({ error: "Aulas por mês inválidas." }, 400);
-  if (!(preco >= 0)) return c.json({ error: "Preço inválido." }, 400);
-  const paciente = await get<{ id: number }>("SELECT id FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant]);
-  if (!paciente) return c.json({ error: "Paciente não encontrado." }, 404);
-  await run(
-    "UPDATE assinaturas SET ativa = 0 WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId],
-  );
-  await run(
-    "INSERT INTO assinaturas (tenant_id, paciente_id, aulas_mes, preco_mensal, inicio, ativa) VALUES (?, ?, ?, ?, ?, 1)",
-    [tenant, pacienteId, aulasMes, preco, todayISO()],
-  );
-  await run(
-    "UPDATE pacientes SET assinante = 1, assinatura_desde = ? WHERE id = ? AND tenant_id = ?",
-    [todayISO(), pacienteId, tenant],
-  );
-  return c.json({ ok: true }, 201);
-});
-
-ownerRoutes.get("/api/owner/pacientes/:id/assinatura", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const row = await get(
-    "SELECT * FROM assinaturas WHERE tenant_id = ? AND paciente_id = ? AND ativa = 1 ORDER BY inicio DESC LIMIT 1",
-    [tenant, Number(c.req.param("id"))],
-  );
-  return c.json({ assinatura: row ?? null });
-});
-
-ownerRoutes.post("/api/owner/pacientes/:id/assinatura-pagamento", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const pacienteId = Number(c.req.param("id"));
-  const body = await c.req.json().catch(() => null) as { mes?: string; valor?: number; forma_pagamento?: string } | null;
-  const mes = String(body?.mes ?? "");
-  const valor = Number(body?.valor ?? 0);
-  const forma = String(body?.forma_pagamento ?? "").trim();
-  if (!/^\d{4}-\d{2}$/.test(mes)) return c.json({ error: "Mês inválido (AAAA-MM)." }, 400);
-  if (!(valor > 0)) return c.json({ error: "Valor inválido." }, 400);
-  if (!forma) return c.json({ error: "Informe a forma de pagamento." }, 400);
-  const paciente = await get<{ id: number }>("SELECT id FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant]);
-  if (!paciente) return c.json({ error: "Paciente não encontrado." }, 404);
-  await run(
-    "INSERT INTO assinatura_pagamentos (tenant_id, paciente_id, mes, valor, forma_pagamento) VALUES (?, ?, ?, ?, ?)",
-    [tenant, pacienteId, mes, valor, forma],
-  );
-  return c.json({ ok: true }, 201);
-});
 
 ownerRoutes.post("/api/owner/pacientes/:id/opt-out", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);

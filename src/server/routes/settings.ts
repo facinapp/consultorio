@@ -1,6 +1,6 @@
 /**
- * Configurações do consultório — horários, antecedência, lembretes, sinal,
- * retorno e assinatura. Só o dono (ver routes/owner.ts).
+ * Configurações do consultório — horários, antecedência, lembretes, sinal
+ * e retorno. Só o dono (ver routes/owner.ts).
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -59,12 +59,6 @@ settingsRoutes.put("/api/settings", async (c) => {
     next.sinal_tipo = parsed;
   }
   if (typeof body.sinal_valor === "number" && body.sinal_valor >= 0) next.sinal_valor = body.sinal_valor;
-  if (typeof body.assinatura_nome === "string") next.assinatura_nome = body.assinatura_nome.slice(0, 120);
-  if (typeof body.assinatura_preco === "number" && body.assinatura_preco >= 0) next.assinatura_preco = body.assinatura_preco;
-  if (typeof body.assinatura_aulas_mes === "number" && body.assinatura_aulas_mes >= 0) {
-    next.assinatura_aulas_mes = Math.floor(body.assinatura_aulas_mes);
-  }
-  if (typeof body.assinatura_ativo === "boolean") next.assinatura_ativo = body.assinatura_ativo;
   await saveSettings(tenant, next);
   return c.json({ ok: true, settings: next });
 });

@@ -72,27 +72,6 @@ export interface Paciente {
   email: string;
   phone: string;
   nao_receber_whatsapp?: number;
-  assinante?: number;
-  assinatura_desde?: string;
-}
-
-export interface Produto {
-  id: number;
-  name: string;
-  brand: string;
-  category: string;
-  price: number;
-  cost: number;
-  stock: number;
-}
-
-export interface Pacote {
-  id: number;
-  nome: string;
-  aulas_inclusas: number;
-  preco: number;
-  validade_dias: number;
-  ativo: number;
 }
 
 export interface Agendamento {
@@ -111,7 +90,6 @@ export interface Agendamento {
   total: number;
   forma_pagamento: string;
   comissao_valor: number;
-  credito_origem: string;
   sinal_valor: number;
   sinal_status: string;
   paciente_name?: string;

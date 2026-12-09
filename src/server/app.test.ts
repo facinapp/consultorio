@@ -39,7 +39,7 @@ const BOOKING = (over: Record<string, unknown> = {}) => JSON.stringify({
   termo_aceito: true, ...over,
 });
 
-test("API: seed do piloto carrega consultas, profissionais, produtos e pacotes", async () => {
+test("API: seed do piloto carrega consultas e profissionais", async () => {
   const { req } = setup();
   const { res, body } = await req("/api/public/tipos");
   assert.equal(res.status, 200);
@@ -52,9 +52,6 @@ test("API: seed do piloto carrega consultas, profissionais, produtos e pacotes",
   assert.equal(prof.body.profissionais.length, 3);
   assert.ok(prof.body.profissionais.some((p: any) => p.name === "Dra. Marina Costa"));
   assert.ok(prof.body.profissionais.some((p: any) => String(p.registro || "").includes("CRM")));
-  const pacotes = await req("/api/public/pacotes");
-  assert.equal(pacotes.body.pacotes.length, 3);
-  assert.equal(pacotes.body.pacotes[0].nome, "Pacote 4 consultas");
   const loja = await req("/api/public/loja");
   assert.equal(loja.body.pix.configurado, false);
 });
@@ -70,7 +67,6 @@ test("API: agendamento público cria AGD-N com termo e código", async () => {
   assert.equal(body.booking.end_time, "08:30");
   assert.equal(body.sinal_valor, 0);
   assert.equal(body.pix_payload, "");
-  assert.equal(body.credito_origem, "avulso");
   const meus = await req("/api/public/meus-agendamentos?telefone=(81) 99999-8888");
   assert.equal(meus.body.agendamentos.length, 1);
   assert.equal(meus.body.agendamentos[0].identifier, "AGD-1");
@@ -166,21 +162,6 @@ test("API: transições de status e conclusão com comissão travada", async () 
   assert.equal(back.res.status, 400);
 });
 
-test("API: venda de produto baixa o estoque, nunca negativo", async () => {
-  const { req } = setup();
-  const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
-  const id = created.body.booking.id as number;
-  const tooMuch = await req(`/api/owner/agendamentos/${id}/produtos`, { method: "POST", body: JSON.stringify({ produto_id: 1, quantidade: 21, forma_pagamento: "pix" }) });
-  assert.equal(tooMuch.res.status, 409);
-  const ok = await req(`/api/owner/agendamentos/${id}/produtos`, { method: "POST", body: JSON.stringify({ produto_id: 1, quantidade: 2, forma_pagamento: "pix" }) });
-  assert.equal(ok.res.status, 201);
-  const produtos = await req("/api/owner/produtos");
-  assert.equal(produtos.body.produtos.find((p: any) => p.id === 1).stock, 18);
-  const detalhe = await req(`/api/owner/agendamentos/${id}`);
-  assert.equal(detalhe.body.produtos.length, 1);
-  assert.equal(detalhe.body.produtos[0].quantidade, 2);
-});
-
 test("API: caixa do dia soma consultas concluídas por forma de pagamento", async () => {
   const { req } = setup();
   const date = nextWorkday();
@@ -240,6 +221,6 @@ test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto
   const { req } = setup();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 200);
-  const produtos = await req("/api/owner/produtos");
-  assert.equal(produtos.res.status, 200);
+  const pacientes = await req("/api/owner/pacientes");
+  assert.equal(pacientes.res.status, 200);
 });

@@ -1,6 +1,6 @@
 /** Painel do dono: hoje, consultas, pacientes e caixa (navegação inferior, 4 abas). */
 import { useEffect, useState } from "preact/hooks";
-import { api, getToken, setToken, type Agendamento, type Aula, type Profissional, type Paciente, type Produto, type Pacote, type FilaItem } from "./api";
+import { api, getToken, setToken, type Agendamento, type Aula, type Profissional, type Paciente, type FilaItem } from "./api";
 import { LoginView } from "./components/login-view";
 import { SettingsView } from "./components/settings-view";
 import { MessagesView } from "./components/messages-view";
@@ -200,7 +200,6 @@ function Hoje() {
             </p>
             <p class="font-mono" style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>
               {b.start_time} às {b.end_time} · {formatBRL(b.total)}
-              {b.credito_origem !== "avulso" ? ` · ${b.credito_origem}` : ""}
             </p>
             <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 13 }}>Código {b.identifier}</p>
             {b.sinal_status === "pendente" && (
@@ -310,8 +309,6 @@ function Hoje() {
 function AulasTab() {
   const [aulas, setAulas] = useState<Aula[]>([]);
   const [profissionais, setProfissionais] = useState<Profissional[]>([]);
-  const [produtos, setProdutos] = useState<Produto[]>([]);
-  const [pacotes, setPacotes] = useState<Pacote[]>([]);
   const [erro, setErro] = useState("");
   const [novaAula, setNovaAula] = useState({ name: "", description: "", duration: 60, price: 45, capacidade: 12 });
 
@@ -321,10 +318,6 @@ function AulasTab() {
       setAulas(a.tipos);
       const p = await api<{ profissionais: Profissional[] }>("GET", "/api/owner/profissionais");
       setProfissionais(p.profissionais);
-      const pr = await api<{ produtos: Produto[] }>("GET", "/api/owner/produtos");
-      setProdutos(pr.produtos);
-      const pc = await api<{ pacotes: Pacote[] }>("GET", "/api/owner/pacotes");
-      setPacotes(pc.pacotes);
     } catch (e) {
       setErro((e as Error).message);
     }
@@ -397,31 +390,6 @@ function AulasTab() {
         </div>
       ))}
 
-      <h2 style={{ fontSize: 18, margin: "24px 0 12px" }}>Produtos</h2>
-      {produtos.map((p) => (
-        <div key={p.id} class="card" style={{ marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-            <p style={{ margin: 0, fontWeight: 600 }}>{p.name}</p>
-            <p class="font-mono" style={{ margin: 0, fontWeight: 700 }}>{formatBRL(p.price)}</p>
-          </div>
-          <p style={{ margin: "4px 0 0", color: p.stock <= 3 ? "#8B1D1D" : "#57534C", fontSize: 14 }}>
-            Estoque: {p.stock} {p.stock <= 3 ? "· estoque baixo" : ""}
-          </p>
-        </div>
-      ))}
-
-      <h2 style={{ fontSize: 18, margin: "24px 0 12px" }}>Pacotes de consultas</h2>
-      {pacotes.map((p) => (
-        <div key={p.id} class="card" style={{ marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-            <p style={{ margin: 0, fontWeight: 600 }}>{p.nome}</p>
-            <p class="font-mono" style={{ margin: 0, fontWeight: 700 }}>{formatBRL(p.preco)}</p>
-          </div>
-          <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>
-            {p.aulas_inclusas} consultas · válido por {p.validade_dias} dias
-          </p>
-        </div>
-      ))}
     </div>
   );
 }
@@ -429,8 +397,6 @@ function AulasTab() {
 function PacientesTab() {
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
   const [selecionado, setSelecionado] = useState<Paciente | null>(null);
-  const [pacotesPaciente, setPacotesPaciente] = useState<Array<{ pacote_nome: string; creditos_restantes: number; valido_ate: string }>>([]);
-  const [assinatura, setAssinatura] = useState<null | { aulas_mes: number; preco_mensal: number; inicio: string }>(null);
   const [erro, setErro] = useState("");
 
   async function carregar() {
@@ -444,16 +410,8 @@ function PacientesTab() {
 
   useEffect(() => { carregar(); }, []);
 
-  async function abrirPaciente(a: Paciente) {
+  function abrirPaciente(a: Paciente) {
     setSelecionado(a);
-    try {
-      const p = await api<{ pacotes: typeof pacotesPaciente }>("GET", `/api/owner/pacientes/${a.id}/pacotes`);
-      setPacotesPaciente(p.pacotes);
-      const s = await api<{ assinatura: typeof assinatura }>("GET", `/api/owner/pacientes/${a.id}/assinatura`);
-      setAssinatura(s.assinatura);
-    } catch (e) {
-      setErro((e as Error).message);
-    }
   }
 
   return (
@@ -470,7 +428,6 @@ function PacientesTab() {
         >
           <p style={{ margin: 0, fontWeight: 600 }}>{a.name}</p>
           <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{a.phone}</p>
-          {a.assinante === 1 && <span class="pill" style={{ background: "#E3F1EA", color: "#0D4F2F", marginTop: 8 }}>Assinante</span>}
         </button>
       ))}
 
@@ -478,21 +435,6 @@ function PacientesTab() {
         <div class="card" style={{ marginTop: 16 }}>
           <p style={{ margin: 0, fontWeight: 700, fontSize: 18 }}>{selecionado.name}</p>
           <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{selecionado.phone}</p>
-          <h3 style={{ fontSize: 16, margin: "16px 0 8px" }}>Pacotes</h3>
-          {pacotesPaciente.length === 0 && <p style={{ color: "#57534C", fontSize: 14 }}>Nenhum pacote comprado.</p>}
-          {pacotesPaciente.map((p, i) => (
-            <p key={i} style={{ margin: "4px 0", color: "#4A4640", fontSize: 14 }}>
-              {p.pacote_nome} · {p.creditos_restantes} créditos · válido até {formatDateInput(p.valido_ate)}
-            </p>
-          ))}
-          <h3 style={{ fontSize: 16, margin: "16px 0 8px" }}>Assinatura</h3>
-          {assinatura ? (
-            <p style={{ margin: "4px 0", color: "#4A4640", fontSize: 14 }}>
-              {assinatura.aulas_mes === 0 ? "Ilimitada" : `${assinatura.aulas_mes} consultas/mês`} · {formatBRL(assinatura.preco_mensal)}/mês · desde {formatDateInput(assinatura.inicio)}
-            </p>
-          ) : (
-            <p style={{ color: "#57534C", fontSize: 14 }}>Sem assinatura ativa.</p>
-          )}
           <button
             style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, padding: "12px 0 0", cursor: "pointer" }}
             onClick={() => setSelecionado(null)}
@@ -510,7 +452,7 @@ function CaixaTab() {
   const [caixa, setCaixa] = useState<null | {
     total: number; por_forma: Record<string, number>;
     comissao_por_profissional: Array<{ profissional_id: number; profissional_name: string; comissao: number; atendimentos: number }>;
-    tipos: number; produtos: number; sinais: number;
+    tipos: number; sinais: number;
   }>(null);
   const [erro, setErro] = useState("");
 
@@ -543,7 +485,7 @@ function CaixaTab() {
           <div class="card" style={{ textAlign: "center", marginBottom: 12 }}>
             <p class="font-mono" style={{ margin: 0, fontSize: 32, fontWeight: 700 }}>{formatBRL(caixa.total)}</p>
             <p style={{ margin: 0, color: "#57534C", fontSize: 14 }}>
-              {caixa.aulas} consultas · {caixa.produtos} produtos vendidos
+              {caixa.aulas} consultas concluídas
             </p>
           </div>
           <h2 style={{ fontSize: 18, margin: "20px 0 12px" }}>Por forma de pagamento</h2>

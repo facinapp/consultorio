@@ -53,16 +53,11 @@ test("bookings: caixa do dia soma só concluídos, por forma e por profissional"
     "INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, total) VALUES ('default', 'AGD-3', 3, 1, 1, ?, '10:00', '10:30', 'agendado', 150)",
     [date],
   );
-  await run(
-    "INSERT INTO agendamento_produtos (tenant_id, agendamento_id, produto_id, quantidade, preco_unitario, forma_pagamento, created_at) VALUES ('default', 1, 1, 1, 24.9, 'pix', ?)",
-    [`${date}T10:00:00`],
-  );
   const caixa = await caixaDoDia("default", date);
-  assert.equal(caixa.total, 150 + 180 + 24.9);
-  assert.equal(caixa.por_forma.pix, 150 + 24.9);
+  assert.equal(caixa.total, 150 + 180);
+  assert.equal(caixa.por_forma.pix, 150);
   assert.equal(caixa.por_forma.dinheiro, 180);
   assert.equal(caixa.aulas, 2);
-  assert.equal(caixa.produtos, 1);
   assert.equal(caixa.comissao_por_profissional.length, 2);
   const marina = caixa.comissao_por_profissional.find((c) => c.profissional_name === "Dra. Marina Costa");
   assert.equal(marina?.comissao, 60);

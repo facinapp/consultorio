@@ -5,7 +5,6 @@
  *          agendado -> lista_espera -> agendado (vaga abriu).
  *          agendado/confirmado/lista_espera -> cancelado.
  * Concluir exige forma de pagamento e trava a comissão do profissional.
- * Cancelar devolve o crédito do pacote ou da assinatura.
  */
 import { get, query, run } from "../db.ts";
 import { formatBRL } from "../../shared/format.ts";
@@ -27,7 +26,6 @@ export interface BookingRow {
   total: number;
   forma_pagamento: string;
   comissao_valor: number;
-  credito_origem: string;
   sinal_valor: number;
   sinal_status: string;
   paciente_name: string;
@@ -114,21 +112,15 @@ export interface CaixaRow {
   comissao_por_profissional: Array<{ profissional_id: number; profissional_name: string; comissao: number; atendimentos: number }>;
   /** Quantidade de consultas concluídas no dia. */
   aulas: number;
-  produtos: number;
   sinais: number;
 }
 
-/** Caixa do dia: agendamentos concluídos + produtos vendidos no dia. */
+/** Caixa do dia: agendamentos concluídos no dia. */
 export async function caixaDoDia(tenant: string, dateISO: string): Promise<CaixaRow> {
   const concluidos = await query<{ total: number; forma_pagamento: string; profissional_id: number; profissional_name: string; comissao_valor: number }>(
     `SELECT b.total, b.forma_pagamento, b.profissional_id, COALESCE(st.name, '') as profissional_name, b.comissao_valor
      FROM agendamentos b LEFT JOIN profissionais st ON st.id = b.profissional_id
      WHERE b.tenant_id = ? AND b.scheduled_date = ? AND b.status = 'concluido'`,
-    [tenant, dateISO],
-  );
-  const produtos = await query<{ total: number; forma_pagamento: string }>(
-    `SELECT (quantidade * preco_unitario) as total, forma_pagamento
-     FROM agendamento_produtos WHERE tenant_id = ? AND substr(created_at, 1, 10) = ?`,
     [tenant, dateISO],
   );
   const sinais = await query<{ valor: number }>(
@@ -150,13 +142,6 @@ export async function caixaDoDia(tenant: string, dateISO: string): Promise<Caixa
     entry.atendimentos += 1;
     comissaoMap.set(row.profissional_id, entry);
   }
-  let produtosTotal = 0;
-  for (const row of produtos) {
-    const forma = row.forma_pagamento || "não informado";
-    porForma[forma] = (porForma[forma] ?? 0) + row.total;
-    total += row.total;
-    produtosTotal += 1;
-  }
   let sinaisTotal = 0;
   for (const row of sinais) sinaisTotal += row.valor;
   return {
@@ -172,7 +157,6 @@ export async function caixaDoDia(tenant: string, dateISO: string): Promise<Caixa
       atendimentos: v.atendimentos,
     })),
     aulas,
-    produtos: produtosTotal,
     sinais: Math.round(sinaisTotal * 100) / 100,
   };
 }
@@ -251,7 +235,7 @@ export function caixaResumoTexto(caixa: CaixaRow): string {
   const formas = Object.entries(caixa.por_forma)
     .map(([forma, valor]) => `${forma}: ${formatBRL(valor)}`)
     .join(", ");
-  return `Caixa de ${caixa.date}: ${formatBRL(caixa.total)} (${caixa.aulas} consultas, ${caixa.produtos} produtos). ${formas}`;
+  return `Caixa de ${caixa.date}: ${formatBRL(caixa.total)} (${caixa.aulas} consultas). ${formas}`;
 }
 
 export { parseLocalISO, janelaVencida };

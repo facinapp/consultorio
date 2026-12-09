@@ -1,8 +1,8 @@
 -- Schema do piloto consultório (facin.app) — Hono + D1.
 --
 -- Domínio (da base NexCal, MIT, adaptado): consultas com sinal e acerto
--- no caixa, tipos de consulta, profissionais (CRP/CRM), pacientes,
--- pacotes de consultas. Um agendamento reserva UMA consulta (tipo) num
+-- no caixa, tipos de consulta, profissionais (CRP/CRM) e pacientes.
+-- Um agendamento reserva UMA consulta (tipo) num
 -- horário, com um profissional.
 --
 -- Todo tenant (clínica/consultório) vive no mesmo D1 do produto; TODA
@@ -53,10 +53,6 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   retorno_dias INTEGER NOT NULL DEFAULT 30,
   sinal_tipo TEXT NOT NULL DEFAULT 'nenhum',
   sinal_valor REAL NOT NULL DEFAULT 0,
-  assinatura_nome TEXT NOT NULL DEFAULT '',
-  assinatura_preco REAL NOT NULL DEFAULT 0,
-  assinatura_aulas_mes INTEGER NOT NULL DEFAULT 0,
-  assinatura_ativo INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
@@ -103,72 +99,11 @@ CREATE TABLE IF NOT EXISTS pacientes (
   email TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
   nao_receber_whatsapp INTEGER NOT NULL DEFAULT 0,
-  assinante INTEGER NOT NULL DEFAULT 0,
-  assinatura_desde TEXT DEFAULT '',
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_pacientes_tenant ON pacientes(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_pacientes_tenant_phone ON pacientes(tenant_id, phone);
-CREATE TABLE IF NOT EXISTS produtos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  name TEXT NOT NULL DEFAULT '',
-  brand TEXT NOT NULL DEFAULT '',
-  category TEXT NOT NULL DEFAULT '',
-  price REAL NOT NULL DEFAULT 0,
-  cost REAL NOT NULL DEFAULT 0,
-  stock INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_produtos_tenant ON produtos(tenant_id);
-CREATE TABLE IF NOT EXISTS pacotes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  nome TEXT NOT NULL DEFAULT '',
-  aulas_inclusas INTEGER NOT NULL DEFAULT 0,
-  preco REAL NOT NULL DEFAULT 0,
-  validade_dias INTEGER NOT NULL DEFAULT 30,
-  ativo INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_pacotes_tenant ON pacotes(tenant_id);
-CREATE TABLE IF NOT EXISTS pacotes_pacientes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  paciente_id INTEGER NOT NULL REFERENCES pacientes(id) ON DELETE CASCADE,
-  pacote_id INTEGER NOT NULL REFERENCES pacotes(id) ON DELETE CASCADE,
-  creditos_restantes INTEGER NOT NULL DEFAULT 0,
-  comprado_em TEXT NOT NULL DEFAULT (date('now')),
-  valido_ate TEXT NOT NULL DEFAULT '',
-  forma_pagamento TEXT NOT NULL DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_pacotes_pacientes_tenant ON pacotes_pacientes(tenant_id, paciente_id);
-CREATE TABLE IF NOT EXISTS assinaturas (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  paciente_id INTEGER NOT NULL REFERENCES pacientes(id) ON DELETE CASCADE,
-  aulas_mes INTEGER NOT NULL DEFAULT 0,
-  preco_mensal REAL NOT NULL DEFAULT 0,
-  inicio TEXT NOT NULL DEFAULT (date('now')),
-  ativa INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_assinaturas_tenant ON assinaturas(tenant_id, paciente_id);
-CREATE TABLE IF NOT EXISTS assinatura_pagamentos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  paciente_id INTEGER NOT NULL REFERENCES pacientes(id) ON DELETE CASCADE,
-  mes TEXT NOT NULL DEFAULT '',
-  valor REAL NOT NULL DEFAULT 0,
-  forma_pagamento TEXT NOT NULL DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_assinatura_pagamentos_tenant ON assinatura_pagamentos(tenant_id, paciente_id);
 CREATE TABLE IF NOT EXISTS agendamentos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -186,7 +121,6 @@ CREATE TABLE IF NOT EXISTS agendamentos (
   total REAL NOT NULL DEFAULT 0,
   forma_pagamento TEXT DEFAULT '',
   comissao_valor REAL NOT NULL DEFAULT 0,
-  credito_origem TEXT NOT NULL DEFAULT 'avulso',
   sinal_valor REAL NOT NULL DEFAULT 0,
   sinal_status TEXT NOT NULL DEFAULT '',
   sinal_pix TEXT DEFAULT '',
@@ -196,17 +130,6 @@ CREATE TABLE IF NOT EXISTS agendamentos (
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant ON agendamentos(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_agendamentos_tenant_date ON agendamentos(tenant_id, scheduled_date);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agendamentos_tenant_identifier ON agendamentos(tenant_id, identifier);
-CREATE TABLE IF NOT EXISTS agendamento_produtos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  agendamento_id INTEGER NOT NULL REFERENCES agendamentos(id) ON DELETE CASCADE,
-  produto_id INTEGER NOT NULL REFERENCES produtos(id) ON DELETE CASCADE,
-  quantidade INTEGER NOT NULL DEFAULT 1,
-  preco_unitario REAL NOT NULL DEFAULT 0,
-  forma_pagamento TEXT NOT NULL DEFAULT '',
-  created_at TEXT DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_agendamento_produtos_tenant ON agendamento_produtos(tenant_id, agendamento_id);
 CREATE TABLE IF NOT EXISTS lembretes_fila (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL DEFAULT 'default',

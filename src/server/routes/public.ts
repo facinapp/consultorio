@@ -1,8 +1,8 @@
 /**
  * Rotas públicas — agendamento de consultas, sem login.
  *
- * Tudo aqui é público por natureza: aulas, profissionais, horários, pacotes
- * e o agendamento em si. O tenant vem de `?tenant=` (vitrine) ou do host.
+ * Tudo aqui é público por natureza: tipos de consulta, profissionais,
+ * horários e o agendamento em si. O tenant vem de `?tenant=` (vitrine) ou do host.
  * Nada aqui toca dado do dono.
  */
 import { Hono } from "hono";
@@ -56,16 +56,6 @@ publicRoutes.get("/api/public/profissionais", async (c) => {
     [tenant],
   );
   return c.json({ profissionais: rows });
-});
-
-publicRoutes.get("/api/public/pacotes", async (c) => {
-  await ensureSeeded();
-  const tenant = tenantId(c);
-  const rows = await query(
-    "SELECT id, nome, aulas_inclusas, preco, validade_dias FROM pacotes WHERE tenant_id = ? AND ativo = 1 ORDER BY preco",
-    [tenant],
-  );
-  return c.json({ pacotes: rows });
 });
 
 /**
@@ -177,7 +167,6 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     ok: true,
     identifier: result.identifier,
     lista_espera: result.listaEspera,
-    credito_origem: result.creditoOrigem,
     total: result.total,
     sinal_valor: result.sinalValor,
     sinal_pix: result.sinalPix ?? "",

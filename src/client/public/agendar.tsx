@@ -59,7 +59,7 @@ export function Agendar() {
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [sucesso, setSucesso] = useState<null | {
-    identifier: string; lista_espera: boolean; credito_origem: string;
+    identifier: string; lista_espera: boolean;
     total: number; sinal_valor: number; pix_payload: string; booking: Agendamento | null;
   }>(null);
 
@@ -107,7 +107,7 @@ export function Agendar() {
       const iso = parseDateBR(data);
       if (!iso) throw new Error("Data inválida.");
       const d = await api<{
-        identifier: string; lista_espera: boolean; credito_origem: string;
+        identifier: string; lista_espera: boolean;
         total: number; sinal_valor: number; pix_payload: string; booking: Agendamento | null;
       }>("POST", "/api/public/agendamentos", {
         nome, telefone, tipo_id: aulaId, profissional_id: profissionalId,
@@ -145,9 +145,7 @@ export function Agendar() {
             </p>
           )}
           <p style={{ margin: "8px 0 0", color: "#4A4640" }}>
-            {sucesso.credito_origem === "pacote" && "Pago com o seu pacote de consultas."}
-            {sucesso.credito_origem === "assinatura" && "Pago com a sua assinatura."}
-            {sucesso.credito_origem === "avulso" && `Total: ${formatBRL(sucesso.total)}. Pague no consultório.`}
+            {`Total: ${formatBRL(sucesso.total)}. Pague no consultório.`}
           </p>
         </div>
         {sucesso.pix_payload && (
