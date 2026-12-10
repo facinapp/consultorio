@@ -349,7 +349,7 @@ export function Agendar() {
             <input
               id="obs"
               class="field"
-              placeholder="Alguma limitação, lesão ou pedido?"
+              placeholder="Algo que o profissional precise saber?"
               value={observacoes}
               onInput={(e) => setObservacoes((e.target as HTMLInputElement).value)}
             />

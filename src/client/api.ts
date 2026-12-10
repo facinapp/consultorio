@@ -27,18 +27,56 @@ export function getTenant(): string | null {
   }
 }
 
+const SEM_TENANT = [
+  "/api/auth/login",
+  "/api/auth/cadastro",
+  "/api/auth/google",
+  "/api/owner/login",
+  "/api/owner/setup",
+  "/api/owner/status",
+  "/api/public/",
+  "/api/health",
+];
+
+function enviaTenant(path: string): boolean {
+  if (!path.startsWith("/api/")) return false;
+  return !SEM_TENANT.some((prefixo) => path.startsWith(prefixo));
+}
+
+/** Mensagem de falha em PT-BR. Texto cru do navegador ou do banco não chega na tela. */
+export function textoErro(e: unknown): string {
+  const bruto = e instanceof Error ? e.message.trim() : "";
+  if (!bruto) return "Sem conexão. Tente de novo.";
+  if (/failed to fetch|networkerror|load failed|network request failed|unexpected token|internal server error|^unauthorized$|^forbidden$|^not found$|^bad request$|sqlite|constraint failed|syntax error/i.test(bruto)) {
+    return /failed to fetch|networkerror|load failed|network request failed/i.test(bruto)
+      ? "Sem conexão. Tente de novo."
+      : "Não foi possível concluir. Tente de novo.";
+  }
+  return bruto;
+}
+
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const tenant = getTenant();
+  if (tenant && enviaTenant(path)) headers["x-facin-tenant"] = tenant;
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error(textoErro(e));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+    const msg = (data as { error?: string }).error;
+    if (msg) throw new Error(textoErro(new Error(msg)));
+    if (res.status === 401) throw new Error("Login necessário.");
+    throw new Error("Não foi possível concluir. Tente de novo.");
   }
   return data as T;
 }
@@ -61,6 +99,7 @@ export interface Profissional {
   id: number;
   name: string;
   title: string;
+  email?: string;
   registro?: string;
   color?: string;
   comissao_percent?: number;

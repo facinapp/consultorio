@@ -1,22 +1,20 @@
 /**
- * Auth do dono — PIN (Fase 2) + Cloudflare Access (plano A do login com
- * Google, mesmo padrão da mecânica).
+ * Auth do dono — conta (e-mail/senha), PIN e Cloudflare Access.
  *
- * O PIN vive SÓ como hash (sal + SHA-256) na tabela `owner_auth` do D1.
- * O token de sessão é um JWT HMAC assinado com o segredo da mesma linha
- * (ou FACIN_JWT_SECRET, quando configurado). Sem PIN criado, o painel
- * fica em modo piloto ABERTO (sem token). Com PIN criado, as rotas do
- * dono exigem o token — exceto o login e o setup.
+ * O Access é o portão das PÁGINAS do painel (/painel*). Quem autoriza as
+ * APIs do dono é o login do próprio produto: JWT do Access válido OU
+ * token de conta/PIN assinado com o `jwt_secret` da linha `owner_auth`
+ * daquele tenant. Sem credencial válida, 401. Com o Access configurado,
+ * nunca há modo piloto aberto. Sem Access e sem PIN, o piloto histórico
+ * (fases 1 e 2) segue aberto — é o que a suíte já cobre.
  *
- * O JWT do Access válido vale como login do dono (plano A): quando
- * CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD estão configurados e o header
- * `CF-Access-JWT-Assertion` é válido, `requireOwner` aceita sem PIN.
- * Com CF_ACCESS_AUD="PREENCHER_APOS_ACCESS" (placeholder, aplicação
- * ainda não criada), o Access conta como não configurado.
+ * O token de sessão é um JWT HMAC. Conta e PIN usam o `jwt_secret` da
+ * linha do tenant; se `FACIN_JWT_SECRET` existir, o PIN de ambiente
+ * também é aceito. O tenant do token precisa ser o tenant resolvido
+ * (header `x-facin-tenant` ou `?tenant=`). Sem tenant explícito, vale o
+ * tenant do próprio token, para o painel funcionar depois do cadastro.
  *
- * `requireOwnerStrict` é para as rotas do dono mais sensíveis
- * (`/api/owner/*`): com o Access configurado, só o JWT do Access entra;
- * sem Access configurado, só o token do PIN entra. Nunca modo piloto.
+ * Com CF_ACCESS_AUD="PREENCHER_APOS_ACCESS" o Access conta como desligado.
  */
 import { get, run } from "../db.ts";
 import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin } from "./owner-crypto.ts";
@@ -119,55 +117,106 @@ export async function loginOwnerPin(
   return { ok: true, token: await signOwnerToken(secret, tenant, 24 * 60 * 60) };
 }
 
+const TENANT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+type OwnerCtx = {
+  env?: Record<string, unknown>;
+  req?: { header?: (name: string) => string | undefined; query?: (name: string) => string | undefined | null };
+  set?: (key: string, value: unknown) => void;
+};
+
+function readBearer(c: OwnerCtx): string {
+  const auth = c.req?.header?.("authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) return "";
+  return auth.slice(7).trim();
+}
+
+/** Tenant explícito na URL (`?tenant=`) ou no header `x-facin-tenant`. */
+function explicitRequestTenant(c: OwnerCtx): string | null {
+  try {
+    const fromQuery = c.req?.query?.("tenant");
+    if (typeof fromQuery === "string" && TENANT_RE.test(fromQuery)) return fromQuery;
+  } catch { /* sem query */ }
+  const fromHeader = c.req?.header?.("x-facin-tenant");
+  if (typeof fromHeader === "string" && TENANT_RE.test(fromHeader)) return fromHeader;
+  return null;
+}
+
+/**
+ * Valida o Bearer do dono (conta ou PIN) contra o `jwt_secret` da linha
+ * `owner_auth` do tenant do token. Se o pedido nomeia outro tenant, recusa.
+ */
+async function verifyOwnerBearer(c: OwnerCtx): Promise<OwnerClaims | null> {
+  const token = readBearer(c);
+  if (!token) return null;
+  const payload = parseOwnerToken(token);
+  const tenant = payload?.tenant ?? "";
+  if (!TENANT_RE.test(tenant)) return null;
+  const explicit = explicitRequestTenant(c);
+  if (explicit && explicit !== tenant) return null;
+  const row = await getOwnerAuth(tenant);
+  const secrets: string[] = [];
+  if (row?.jwt_secret) secrets.push(row.jwt_secret);
+  const env = envSecret(c);
+  if (env && !secrets.includes(env)) secrets.push(env);
+  const pin = envPin(c);
+  if (pin) {
+    const derived = `facin:${tenant}:${pin}`;
+    if (!secrets.includes(derived)) secrets.push(derived);
+  }
+  for (const secret of secrets) {
+    if (await verifyOwnerToken(token, secret, tenant)) {
+      try { c.set?.("tenantId", tenant); } catch { /* contexto sem Variables */ }
+      return { tenant, iss: "pin" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Autoriza uma rota do dono.
+ * Ordem: JWT do Access válido, token de conta/PIN válido, e só então o
+ * piloto aberto (sem Access configurado e sem PIN). Token presente e
+ * inválido é sempre 401, mesmo no piloto.
+ */
+async function authorizeOwner(c: OwnerCtx): Promise<OwnerClaims | null> {
+  const access = await verifyAccessRequest(c);
+  if (access) {
+    const tenant = tenantId(c);
+    return { tenant, email: access.email, iss: access.iss };
+  }
+  const bearer = await verifyOwnerBearer(c);
+  if (bearer) return bearer;
+  if (readBearer(c)) return null;
+  if (accessConfigured(c)) return null;
+  const tenant = tenantId(c);
+  if (await ownerHasPin(c, tenant)) return null;
+  return { tenant };
+}
+
 /**
  * Valida o token do dono de um pedido. Devolve os claims ou null.
- * Ordem: JWT do Access (plano A) -> token do PIN -> modo piloto aberto
- * (só quando não há PIN nem Access configurado).
+ * Access válido OU token de conta/PIN. Sem credencial, piloto aberto só
+ * quando o Access não está configurado e o tenant não tem PIN.
  */
-export async function verifyOwner(
-  c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
-): Promise<OwnerClaims | null> {
-  const tenant = tenantId(c);
-  const access = await verifyAccessRequest(c);
-  if (access) return { tenant, email: access.email, iss: access.iss };
-  const auth = c.req?.header?.("authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (!token) {
-    if (accessConfigured(c)) return null;
-    if (await ownerHasPin(c, tenant)) return null;
-    return { tenant };
-  }
-  const row = await getOwnerAuth(tenant);
-  const secret = envSecret(c) ?? row?.jwt_secret ?? null;
-  if (!secret) return null;
-  const valid = await verifyOwnerToken(token, secret, tenant);
-  if (!valid) return null;
-  return { tenant, iss: "pin" };
+export async function verifyOwner(c: OwnerCtx): Promise<OwnerClaims | null> {
+  return authorizeOwner(c);
 }
 
 /** Guarda de rota do dono: sem login válido, 401. */
-export async function requireOwner(
-  c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
-): Promise<OwnerClaims | null> {
-  return verifyOwner(c);
+export async function requireOwner(c: OwnerCtx): Promise<OwnerClaims | null> {
+  return authorizeOwner(c);
 }
 
 /**
- * Guarda estrita, para as rotas que a aplicação Access cobre
- * (`/api/owner/*`): com o Access configurado, só o JWT do Access entra —
- * o edge garante o header `CF-Access-JWT-Assertion` nesses caminhos
- * para quem passou pelo login. Sem Access configurado, vale o mesmo
- * que verifyOwner: token do PIN quando há PIN, modo piloto aberto
- * quando não há PIN nem Access (mesma semântica da mecânica).
+ * Guarda de `/api/owner/*`. Mesma regra de `requireOwner`: Access JWT
+ * válido OU token do dono (conta ou PIN) validado com o `jwt_secret` do
+ * tenant. Com o Access configurado, ausência de credencial é 401.
+ * Nunca aceita só o header do Access quando ele é inválido, e nunca abre
+ * o piloto nesse caso.
  */
-export async function requireOwnerStrict(
-  c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
-): Promise<OwnerClaims | null> {
-  const tenant = tenantId(c);
-  const access = await verifyAccessRequest(c);
-  if (access) return { tenant, email: access.email, iss: access.iss };
-  if (accessConfigured(c)) return null;
-  return verifyOwner(c);
+export async function requireOwnerStrict(c: OwnerCtx): Promise<OwnerClaims | null> {
+  return authorizeOwner(c);
 }
 
 /** Decodifica o token (sem verificar) para ler o tenant — usado no login Google. */
