@@ -43,7 +43,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>consultorio.facin.app é a plataforma de agendamento e gestão para clínicas e consultórios.</p>
+  <p>consultorio.facin.app é o agendamento do consultório: consultas, pacientes e lembretes, no celular.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>
@@ -55,7 +55,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
   <p>Usamos os dados para o agendamento, a lista do dia, o histórico de consultas e os lembretes enviados pelo dono no WhatsApp.</p>
 
   <h2>Compartilhamento</h2>
-  <p>Não vendemos os seus dados nem os compartilhamos com terceiros. Só o necessário para o aplicativo funcionar, a hospedagem na Cloudflare e o login via Google.</p>
+  <p>Não vendemos os seus dados nem os compartilhamos com terceiros. Só o necessário para o agendamento funcionar, a hospedagem na Cloudflare e o login via Google.</p>
 
   <h2>Exclusão dos dados</h2>
   <p>Para pedir a exclusão dos seus dados, fale com o consultório onde você agendou. Apagamos os dados do paciente (nome, telefone e histórico de agendamentos) em até 30 dias.</p>

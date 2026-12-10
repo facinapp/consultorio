@@ -108,3 +108,73 @@ body {
   font-size: 0.75rem;
   font-weight: 600;
 }
+
+textarea.field {
+  height: auto;
+  min-height: 104px;
+  padding: 12px 16px;
+  resize: vertical;
+}
+
+.shell {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 16px 16px 148px;
+}
+
+.nav-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  background: var(--color-elevated);
+  border-top: 1px solid var(--color-border-hairline);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.nav {
+  width: min(480px, 100%);
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.nav button {
+  min-height: 56px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+  cursor: pointer;
+  padding: 8px 2px;
+}
+
+.nav button[aria-current="page"] {
+  color: var(--color-brand);
+  background: var(--color-tint);
+}
+
+.tap {
+  min-height: 48px;
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #E7E2D7 0%, #F4F1EA 50%, #E7E2D7 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.2s ease-in-out infinite;
+  border-radius: 12px;
+}
+
+@keyframes shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; background: #E7E2D7; }
+}
