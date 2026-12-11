@@ -6,6 +6,7 @@ export const MODULOS = [
   { id: "profissionais", label: "Profissionais" },
   { id: "tipos", label: "Tipos" },
   { id: "caixa", label: "Caixa" },
+  { id: "relatorios", label: "Relatórios" },
   { id: "lembretes", label: "Lembretes" },
   { id: "retorno", label: "Retorno" },
   { id: "mensagens", label: "Mensagens" },

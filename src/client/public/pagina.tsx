@@ -17,6 +17,8 @@ interface Loja {
   nome: string;
   whatsapp: string;
   endereco: string;
+  mostrar_marca?: boolean;
+  marca?: string;
   horarios?: Record<string, DiaHorario>;
 }
 
@@ -72,7 +74,9 @@ export function PaginaPublica(props: { tenant?: string }) {
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
       <header style={{ padding: "24px 0 8px" }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 22, color: "#12663D", letterSpacing: "-0.03em" }}>facin</p>
+        {(loja?.mostrar_marca !== false) && (
+          <p style={{ margin: 0, fontWeight: 700, fontSize: 22, color: "#12663D", letterSpacing: "-0.03em" }}>facin</p>
+        )}
         {nome && (
           <h1 style={{ margin: "12px 0 8px", fontSize: 32, lineHeight: 1.15, letterSpacing: "-0.03em" }}>{nome}</h1>
         )}
@@ -158,6 +162,9 @@ export function PaginaPublica(props: { tenant?: string }) {
 
       <footer style={{ marginTop: 32, paddingTop: 16, borderTop: "1px solid #D4CEC2", color: "#57534C", fontSize: 14 }}>
         <p style={{ margin: 0 }}>{nome ? `${nome}. ` : ""}Agendamento de consultas.</p>
+        {loja?.mostrar_marca !== false && loja?.marca && (
+          <p style={{ margin: "8px 0 0" }}>{loja.marca}</p>
+        )}
         <p style={{ margin: "8px 0 0" }}>
           <a href="/privacidade" style={{ color: "#12663D" }}>Política de Privacidade</a>
           {" · "}

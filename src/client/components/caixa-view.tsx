@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, textoErro } from "../api";
 import { formatBRL, hojeISO, textoPagamento } from "../lib/apresentacao";
 import type { Modulo } from "../modulos";
+import type { PlanoVista } from "./plano-types";
 import { DateInput, formatDateInput, parseDateInput } from "./date-input";
 import { Card } from "./ui/card";
 import { EmptyState } from "./ui/empty-state";
@@ -18,7 +19,7 @@ interface Caixa {
 }
 
 /** Caixa do dia: o que entrou e a comissão de cada profissional. */
-export function CaixaView(props: { ir: (modulo: Modulo) => void }) {
+export function CaixaView(props: { ir: (modulo: Modulo) => void; plano: PlanoVista | null; onVerPlano: () => void }) {
   const [data, setData] = useState(hojeISO());
   const [caixa, setCaixa] = useState<Caixa | null>(null);
   const [erro, setErro] = useState("");
@@ -100,6 +101,81 @@ export function CaixaView(props: { ir: (modulo: Modulo) => void }) {
               ))}
             </>
           )}
+        </>
+      )}
+      <Periodo plano={props.plano} onVerPlano={props.onVerPlano} />
+    </div>
+  );
+}
+
+function Periodo(props: { plano: PlanoVista | null; onVerPlano: () => void }) {
+  const [de, setDe] = useState(formatDateInput(hojeISO().slice(0, 8) + "01"));
+  const [ate, setAte] = useState(formatDateInput(hojeISO()));
+  const [erro, setErro] = useState("");
+  const [linhas, setLinhas] = useState<Array<{ identifier: string; scheduled_date: string; paciente_name: string; profissional_name: string; forma_pagamento: string; total: number }>>([]);
+  const [total, setTotal] = useState<number | null>(null);
+
+  if (props.plano && !props.plano.recursos.caixa_periodo) {
+    return (
+      <div style={{ marginTop: 20 }}>
+        <h2 style={{ fontSize: 18 }}>Fechamento do período</h2>
+        <p style={{ color: "#4A4640", lineHeight: 1.45 }}>
+          O caixa do dia é livre. O fechamento de vários dias, o recebimento por profissional e a exportação fazem parte do plano pago.
+        </p>
+        <button class="btn-secondary" onClick={props.onVerPlano}>Ver o plano</button>
+      </div>
+    );
+  }
+
+  async function buscar() {
+    const inicio = parseDateInput(de);
+    const fim = parseDateInput(ate);
+    if (!inicio || !fim) {
+      setErro("Informe as duas datas.");
+      return;
+    }
+    setErro("");
+    try {
+      const d = await api<{ total: number; lancamentos: typeof linhas }>("GET", `/api/owner/caixa/periodo?de=${inicio}&ate=${fim}`);
+      setTotal(d.total);
+      setLinhas(d.lancamentos);
+    } catch (e) {
+      setErro(textoErro(e));
+    }
+  }
+
+  function exportar() {
+    const cabecalho = "data,codigo,paciente,profissional,pagamento,valor";
+    const corpo = linhas.map((l) =>
+      [l.scheduled_date, l.identifier, l.paciente_name, l.profissional_name, l.forma_pagamento, String(l.total)].join(","),
+    );
+    const blob = new Blob([[cabecalho, ...corpo].join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "caixa-periodo.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div style={{ marginTop: 24 }}>
+      <h2 style={{ fontSize: 18 }}>Fechamento do período</h2>
+      <label class="label" htmlFor="cx-de">De</label>
+      <DateInput id="cx-de" value={de} onChange={setDe} />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cx-ate">Até</label>
+        <DateInput id="cx-ate" value={ate} onChange={setAte} />
+      </div>
+      <button class="btn-secondary" style={{ marginTop: 12 }} onClick={buscar}>Ver o período</button>
+      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
+      {total !== null && (
+        <>
+          <Card destaque>
+            <p class="font-mono" style={{ margin: 0, fontSize: 28, fontWeight: 700 }}>{formatBRL(total)}</p>
+            <p style={{ margin: "4px 0 0" }}>{linhas.length} consultas concluídas no período</p>
+          </Card>
+          <button class="btn-secondary" disabled={linhas.length === 0} onClick={exportar}>Exportar lançamentos</button>
         </>
       )}
     </div>

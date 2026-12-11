@@ -170,6 +170,7 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
   // Conclui via API: confirma e conclui com pagamento.
   await req(`/api/owner/agendamentos/${bookingId}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
   await req(`/api/owner/agendamentos/${bookingId}/status`, { method: "PATCH", body: JSON.stringify({ status: "concluido", forma_pagamento: "pix" }) });
+  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
   // Opt-out impede o retorno também.
   const retorno = await req("/api/retencao/retorno");
   assert.equal(retorno.body.lista.length, 0);

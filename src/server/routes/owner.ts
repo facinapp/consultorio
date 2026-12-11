@@ -17,6 +17,7 @@ import {
 } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { ensureSeeded } from "../seed.ts";
+import { podeMarcarConsulta, registrarConsultaConcluida } from "../lib/plg.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -133,6 +134,8 @@ ownerRoutes.post("/api/owner/agendamentos", async (c) => {
     profissional_id?: number; data?: string; hora?: string; observacoes?: string;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const marca = await podeMarcarConsulta(tenant);
+  if (!marca.ok) return c.json({ error: marca.error }, 403);
   const result = await createBooking(
     {
       tenant,
@@ -180,6 +183,7 @@ ownerRoutes.patch("/api/owner/agendamentos/:id/status", async (c) => {
       "UPDATE agendamentos SET status = 'concluido', forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
       [forma, comissao, id, tenant],
     );
+    await registrarConsultaConcluida(tenant, id);
     await cancelarFilaPendente(tenant, id);
   } else if (to === "cancelado") {
     await cancelBooking(tenant, id);
