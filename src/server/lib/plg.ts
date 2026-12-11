@@ -9,7 +9,7 @@
  * Depois da carência, só a marcação de consulta nova pausa. Caixa, agenda
  * já marcada, conclusão e leitura continuam.
  */
-import { db, get, run } from "../db.ts";
+import { get, run } from "../db.ts";
 import { PLG, limiteAviso, reaisDeCentavos } from "./plg-config.ts";
 
 export type PlanoCodigo = "gratis" | "pago";
@@ -72,8 +72,22 @@ CREATE TABLE IF NOT EXISTS uso_eventos (
 );
 `;
 
+/** Separa o DDL em comandos. O exec nativo do D1 percorre o script linha a
+ * linha e lança se o CREATE ocupa mais de uma linha. prepare/run recebe
+ * o comando inteiro. */
+function comandosSql(sql: string): string[] {
+  return sql.split(";").map((parte) => parte.trim()).filter(Boolean);
+}
+
 export async function ensurePlgSchema(): Promise<void> {
-  await db().exec(SCHEMA);
+  for (const comando of comandosSql(SCHEMA)) {
+    try {
+      await run(comando);
+    } catch {
+      // Nunca derruba a requisição. Em produção as tabelas já existem;
+      // num banco novo o CREATE IF NOT EXISTS segue no pedido seguinte.
+    }
+  }
 }
 
 /** YYYY-MM no fuso de São Paulo. */
