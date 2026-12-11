@@ -5,6 +5,8 @@ import { Card } from "./ui/card";
 import { DataList, DataListItem } from "./ui/data-list";
 import { EmptyState } from "./ui/empty-state";
 import { ErrorState } from "./ui/error-state";
+import type { PlanoVista } from "./plano-types";
+import { RecursoPago } from "./recurso-pago";
 import { ScreenHeader } from "./ui/screen";
 import { Skeleton } from "./ui/skeleton";
 
@@ -19,7 +21,21 @@ interface RetornoItem {
 }
 
 /** Quem passou do prazo sem voltar. */
-export function RetornoView() {
+export function RetornoView(props: { plano: PlanoVista | null; onVerPlano: () => void }) {
+  if (props.plano && !props.plano.recursos.hora_de_voltar) {
+    return (
+      <RecursoPago
+        titulo="Hora de voltar"
+        texto="A lista de quem passou do prazo sem nova consulta, com a mensagem pronta para o seu WhatsApp."
+        plano={props.plano}
+        onVerPlano={props.onVerPlano}
+      />
+    );
+  }
+  return <RetornoLista />;
+}
+
+function RetornoLista() {
   const [lista, setLista] = useState<RetornoItem[]>([]);
   const [dias, setDias] = useState(30);
   const [erro, setErro] = useState("");

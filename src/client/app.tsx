@@ -11,6 +11,9 @@ import { ModuloNav } from "./components/modulo-nav";
 import { PacientesView } from "./components/pacientes-view";
 import { ProfissionaisView } from "./components/profissionais-view";
 import { RetornoView } from "./components/retorno-view";
+import { PlanoBanner } from "./components/plano-banner";
+import type { PlanoVista } from "./components/plano-types";
+import { RelatoriosView } from "./components/relatorios-view";
 import { SettingsView } from "./components/settings-view";
 import { TiposView } from "./components/tipos-view";
 import { Skeleton } from "./components/ui/skeleton";
@@ -21,6 +24,11 @@ export function App() {
   const [checando, setChecando] = useState(true);
   const [modulo, setModulo] = useState<Modulo>("hoje");
   const [nome, setNome] = useState("");
+  const [plano, setPlano] = useState<PlanoVista | null>(null);
+
+  function carregarPlano() {
+    api<PlanoVista>("GET", "/api/owner/plano").then(setPlano).catch(() => {});
+  }
 
   useEffect(() => {
     const token = getToken();
@@ -42,7 +50,8 @@ export function App() {
     api<{ shopName?: string }>("GET", "/api/auth/me")
       .then((d) => setNome(d.shopName || ""))
       .catch(() => {});
-  }, [logado]);
+    carregarPlano();
+  }, [logado, modulo]);
 
   if (checando) {
     return (
@@ -70,16 +79,19 @@ export function App() {
         </button>
       </header>
 
+      <PlanoBanner plano={plano} onAbrir={() => setModulo("ajustes")} />
+
       {modulo === "hoje" && <HojeView ir={setModulo} />}
       {modulo === "agenda" && <AgendaView />}
       {modulo === "pacientes" && <PacientesView />}
       {modulo === "profissionais" && <ProfissionaisView />}
       {modulo === "tipos" && <TiposView />}
-      {modulo === "caixa" && <CaixaView ir={setModulo} />}
+      {modulo === "caixa" && <CaixaView ir={setModulo} plano={plano} onVerPlano={() => setModulo("ajustes")} />}
+      {modulo === "relatorios" && <RelatoriosView plano={plano} onVerPlano={() => setModulo("ajustes")} />}
       {modulo === "lembretes" && <LembretesView />}
-      {modulo === "retorno" && <RetornoView />}
+      {modulo === "retorno" && <RetornoView plano={plano} onVerPlano={() => setModulo("ajustes")} />}
       {modulo === "mensagens" && <MessagesView />}
-      {modulo === "ajustes" && <SettingsView />}
+      {modulo === "ajustes" && <SettingsView plano={plano} onPlano={carregarPlano} />}
 
       <ModuloNav atual={modulo} onChange={setModulo} />
     </div>

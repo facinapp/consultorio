@@ -7,6 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 binding = "DB"
 database_name = "db-consultorio"
 database_id = "d4c751c9-089a-4717-b1ac-055160dcb430"
+migrations_dir = "src/server/migrations"
 
 # Staging (workers.dev) — piloto, sem dado real. As vars que precisam de
 # valor real (FACIN_PIX_CHAVE, FACIN_WHATSAPP, FACIN_OWNER_PIN,

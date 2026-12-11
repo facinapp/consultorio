@@ -87,7 +87,13 @@ test("API: agendamento rejeita telefone sem DDD, termo não aceito e domingo fec
 
 test("API: disponibilidade lista horários com vagas; domingo vem vazio", async () => {
   const { req } = setup();
-  const date = nextWorkday();
+  // Segunda a sexta abre 07:00. Sábado começa às 08:00, então o dia útil
+  // seguinte a uma sexta não serve para este teste.
+  const date = (() => {
+    const d = new Date();
+    do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    return isoOf(d);
+  })();
   const { res, body } = await req(`/api/public/disponibilidade?tipo_id=1&profissional_id=1&data=${date}`);
   assert.equal(res.status, 200);
   assert.ok(body.horarios.some((h: any) => h.hora === "08:00"));

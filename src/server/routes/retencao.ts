@@ -8,6 +8,7 @@ import { requireOwner } from "../lib/auth.ts";
 import { getSettings } from "../lib/settings.ts";
 import { listarRetorno } from "../lib/retencao.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
+import { recursoPagoLiberado } from "../lib/plg.ts";
 
 export const retencaoRoutes = new Hono();
 
@@ -22,6 +23,9 @@ function todayISO(): string {
 retencaoRoutes.get("/api/retencao/retorno", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
+  if (!(await recursoPagoLiberado(tenant, "hora_de_voltar"))) {
+    return c.json({ error: "Hora de voltar faz parte do plano pago. A ativação é manual e o valor ainda é proposta." }, 403);
+  }
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Consultório Piloto";
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());

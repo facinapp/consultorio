@@ -14,6 +14,7 @@ import { getBookingByIdentifier, vagasOcupadas, promoverListaEspera, listBooking
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
+import { podeMarcarConsulta, vistaPlano } from "../lib/plg.ts";
 
 export const publicRoutes = new Hono();
 
@@ -26,12 +27,15 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Consultório Piloto";
+  const plano = await vistaPlano(tenant);
   return c.json({
     tenant,
     nome: settings.nome || shopName,
     whatsapp: settings.whatsapp,
     endereco: settings.endereco,
     horarios: settings.horarios,
+    mostrar_marca: plano.mostrar_marca,
+    marca: plano.mostrar_marca ? plano.marca : "",
     pix: {
       configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
     },
@@ -123,6 +127,10 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     termo_aceito?: boolean;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const marcaNova = await podeMarcarConsulta(tenant);
+  if (!marcaNova.ok) {
+    return c.json({ error: "Este consultório não está abrindo horário novo agora. Se você já tem consulta marcada, ela continua valendo." }, 403);
+  }
   let profissionalId = Number(body.profissional_id ?? 0);
   if (profissionalId === 0) {
     const aula = await get<{ capacidade: number }>(
@@ -163,6 +171,7 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
   const booking = await getBookingByIdentifier(tenant, result.identifier!);
+  const plano = await vistaPlano(tenant);
   return c.json({
     ok: true,
     identifier: result.identifier,
@@ -171,6 +180,8 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     sinal_valor: result.sinalValor,
     sinal_pix: result.sinalPix ?? "",
     pix_payload: result.pixPayload ?? "",
+    mostrar_marca: plano.mostrar_marca,
+    marca: plano.mostrar_marca ? plano.marca : "",
     booking,
   }, 201);
 });

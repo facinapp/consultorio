@@ -61,7 +61,10 @@ export function Agendar() {
   const [sucesso, setSucesso] = useState<null | {
     identifier: string; lista_espera: boolean;
     total: number; sinal_valor: number; pix_payload: string; booking: Agendamento | null;
+    mostrar_marca?: boolean; marca?: string;
   }>(null);
+  const [mostrarMarca, setMostrarMarca] = useState(true);
+  const [marcaTexto, setMarcaTexto] = useState("Consulta marcada pelo facin.app");
 
   const qs = tenantParam ? `?tenant=${encodeURIComponent(tenantParam)}` : "";
 
@@ -71,6 +74,13 @@ export function Agendar() {
       .catch((e) => setErro(e.message));
     api<{ profissionais: Profissional[] }>("GET", `/api/public/profissionais${qs}`)
       .then((d) => setProfissionais(d.profissionais))
+      .catch(() => {});
+    api<{ mostrar_marca?: boolean; marca?: string }>("GET", `/api/public/loja${qs}`)
+      .then((d) => {
+        setMostrarMarca(d.mostrar_marca !== false);
+        if (d.marca) setMarcaTexto(d.marca);
+        if (d.mostrar_marca === false) setMarcaTexto("");
+      })
       .catch(() => {});
   }, []);
 
@@ -109,11 +119,15 @@ export function Agendar() {
       const d = await api<{
         identifier: string; lista_espera: boolean;
         total: number; sinal_valor: number; pix_payload: string; booking: Agendamento | null;
+        mostrar_marca?: boolean; marca?: string;
       }>("POST", "/api/public/agendamentos", {
         nome, telefone, tipo_id: aulaId, profissional_id: profissionalId,
         data: iso, hora, observacoes, termo_aceito: termo,
       });
       setSucesso(d);
+      if (typeof d.mostrar_marca === "boolean") setMostrarMarca(d.mostrar_marca);
+      if (d.marca) setMarcaTexto(d.marca);
+      if (d.mostrar_marca === false) setMarcaTexto("");
     } catch (e) {
       setErro((e as Error).message);
     } finally {
@@ -127,7 +141,7 @@ export function Agendar() {
   if (sucesso) {
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
-        <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 8px" }}>facin</p>
+        {mostrarMarca && <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 8px" }}>facin</p>}
         <h1 style={{ fontSize: 28, margin: "0 0 8px" }}>
           {sucesso.lista_espera ? "Você entrou na lista de espera" : "Consulta marcada"}
         </h1>
@@ -172,13 +186,16 @@ export function Agendar() {
         <p style={{ marginTop: 16, textAlign: "center" }}>
           <a href="/" style={{ color: "#12663D" }}>Voltar para a página do consultório</a>
         </p>
+        {mostrarMarca && marcaTexto && (
+          <p style={{ marginTop: 20, textAlign: "center", color: "#57534C", fontSize: 14 }}>{marcaTexto}</p>
+        )}
       </div>
     );
   }
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
-      <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>
+      {mostrarMarca && <p style={{ fontWeight: 700, fontSize: 28, color: "#12663D", margin: "24px 0 4px" }}>facin</p>}
       <h1 style={{ fontSize: 28, margin: "0 0 4px" }}>Agende sua consulta</h1>
       <p style={{ color: "#57534C", margin: "0 0 20px" }}>
         {passo === 1 && "1 Consulta"}
