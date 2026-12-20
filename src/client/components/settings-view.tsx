@@ -6,6 +6,7 @@ import type { PlanoVista } from "./plano-types";
 import { ErrorState } from "./ui/error-state";
 import { ScreenHeader } from "./ui/screen";
 import { Skeleton } from "./ui/skeleton";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 interface DiaHorario {
   aberto: boolean;
@@ -188,6 +189,7 @@ export function SettingsView(props: { plano?: PlanoVista | null; onPlano?: () =>
 }
 
 function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
+  const tlp = useThelinkpays();
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState("");
   const [ocupado, setOcupado] = useState(false);
@@ -218,17 +220,21 @@ function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
           ? `${plano.consultas_concluidas} consultas concluídas neste mês, sem limite.`
           : `${plano.consultas_concluidas} de ${plano.teto} consultas concluídas neste mês.`}
       </p>
+      {!tlp?.ligado && (<>
       <p style={{ margin: "6px 0 0", color: "#4A4640", lineHeight: 1.45 }}>{plano.proposta.nota}</p>
       <p style={{ margin: "6px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
         Proposta do plano: {plano.proposta.plano_mensal} por mês, ou {plano.proposta.plano_anual_por_mes} por mês no anual.
         Profissional extra: {plano.proposta.profissional_extra} por mês.
         Usuário extra, a partir do segundo: {plano.proposta.usuario_extra} por mês.
       </p>
-      <p style={{ margin: "6px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
+      </>)}
+<p style={{ margin: "6px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
         O grátis inclui você e uma pessoa na recepção. Pacientes e o histórico nunca entram nessa conta.
       </p>
       {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
       {ok && <p style={{ color: "#0D4F2F", fontWeight: 700 }}>{ok}</p>}
+      <AssinarThelinkpays estado={tlp} />
+      {!tlp?.ligado && (<>
       <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
         {plano.plano === "gratis" ? (
           <button class="btn-primary" disabled={ocupado} onClick={() => definir("pago")}>Ativar plano pago</button>
@@ -236,6 +242,7 @@ function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
           <button class="btn-secondary" disabled={ocupado} onClick={() => definir("gratis")}>Voltar ao grátis</button>
         )}
       </div>
+      </>)}
     </div>
   );
 }
