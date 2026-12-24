@@ -10,7 +10,7 @@ npm test         # node --test com SQLite em memória; 52 testes em ~2 s
 npm run build    # vite build, gera dist/
 ```
 
-Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (cerca de 190 erros, a maioria TS5097 de import com `.ts`), então não serve de verificação. A prova de que uma mudança funciona é `npm test` e `npm run build` passando. O CI (`.github/workflows/ci.yml`) roda só `npm ci` e `npm test` em todo PR; o build não está coberto, rode à mão.
+Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (cerca de 190 erros, a maioria TS5097 de import com `.ts`), então não serve de verificação. A prova de que uma mudança funciona é `npm test` e `npm run build` passando. O CI (`.github/workflows/ci.yml`) roda `npm ci`, `npm test` e `npm run build` em todo PR.
 
 ## Mapa
 
