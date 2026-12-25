@@ -27,6 +27,16 @@ export function sufixoAleatorio(): string {
   return Array.from(bytes, (b) => ALFABETO[b & 31]).join("");
 }
 
+/**
+ * O código pode ir à agenda pública? Só o formato novo, com o final
+ * aleatório (`PREFIXO-N-XXXXXX`). Os antigos (`AGD-N`) eram sequenciais:
+ * quem sabe o telefone acharia o código de outro paciente em poucas
+ * tentativas. O dono continua vendo e mexendo neles pelo painel.
+ */
+export function codigoPublicoValido(codigo: string): boolean {
+  return /^[A-Z0-9]{1,12}-\d{1,12}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(codigo);
+}
+
 async function alinharContador(): Promise<void> {
   await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('booking_counter', '0')");
   const maior = await get<{ n: number | null }>(

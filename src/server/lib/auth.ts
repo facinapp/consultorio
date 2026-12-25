@@ -17,7 +17,7 @@
  * assinatura é conferida com o segredo DESSE tenant.
  */
 import { get, run } from "../db.ts";
-import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, generateJwtSecret } from "../core/cripto.ts";
+import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, isValidPinNovo, generateJwtSecret } from "../core/cripto.ts";
 import { tenantId, DEFAULT_TENANT } from "./tenancy.ts";
 
 export interface OwnerClaims {
@@ -25,7 +25,10 @@ export interface OwnerClaims {
   iss?: string;
 }
 
-export { isValidPin };
+export { isValidPin, isValidPinNovo };
+
+/** PIN novo (criar ou trocar): 6 a 8 dígitos. O login aceita os antigos de 4. */
+const ERRO_PIN_NOVO = "PIN inválido. Use de 6 a 8 dígitos.";
 
 interface OwnerAuthRow {
   pin_hash: string;
@@ -84,7 +87,7 @@ export async function definirAcessoPeloSuporte(
   tenant: string,
   pin: string,
 ): Promise<{ ok: boolean; status?: 400; error?: string }> {
-  if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  if (!isValidPinNovo(pin)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   await run(
     `INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET pin_hash = excluded.pin_hash, jwt_secret = excluded.jwt_secret, updated_at = datetime('now')`,
@@ -95,20 +98,64 @@ export async function definirAcessoPeloSuporte(
 
 /**
  * PIN de um consultório que entrou pela conta (e-mail/Google): só com o
- * token do dono, e só quando ainda não há PIN. Trocar um PIN existente
- * fica com o suporte.
+ * token do dono, e só quando ainda não há PIN. Trocar um PIN existente pede
+ * o PIN atual ou a senha da conta (`trocarPinDoDono`).
  */
 export async function criarPinDaConta(
   tenant: string,
   pin: string,
 ): Promise<{ ok: boolean; status?: 400 | 409; error?: string }> {
-  if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  if (!isValidPinNovo(pin)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   const res = await run(
     "UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ? AND pin_hash = ''",
     [await hashPin(pin), tenant],
   );
   if (!res.changes) return { ok: false, status: 409, error: "PIN já criado para este consultório." };
   return { ok: true };
+}
+
+/**
+ * Cria ou troca o PIN do dono já logado. Quando já existe PIN, pede o PIN
+ * atual ou a senha da conta do consultório: só o token (que pode ter vazado
+ * ou ter saído de um PIN plantado pelas falhas antigas) não troca. Troca
+ * também o `jwt_secret`: todo token anterior deixa de valer, e devolve um
+ * token novo para quem trocou.
+ */
+export async function trocarPinDoDono(
+  tenant: string,
+  pinNovo: string,
+  comprovante: { pinAtual?: string; senha?: string },
+): Promise<{ ok: boolean; status?: 400 | 401; error?: string; token?: string }> {
+  if (!isValidPinNovo(pinNovo)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
+  const row = await getOwnerAuth(tenant);
+  if (!row) return { ok: false, status: 401, error: "Login necessário." };
+  if (row.pin_hash) {
+    const pinAtual = String(comprovante.pinAtual ?? "");
+    const senha = String(comprovante.senha ?? "");
+    let confere = false;
+    if (pinAtual && isValidPin(pinAtual)) confere = await verifyPin(pinAtual, row.pin_hash);
+    if (!confere && senha) {
+      const conta = await get<{ senha_hash: string }>(
+        "SELECT senha_hash FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> '' LIMIT 1", [tenant],
+      ).catch(() => null);
+      confere = !!conta && await verifyPin(senha, conta.senha_hash);
+    }
+    if (!confere) return { ok: false, status: 401, error: "Informe o PIN atual ou a senha da conta." };
+  }
+  const segredo = generateJwtSecret();
+  const res = await run(
+    "UPDATE owner_auth SET pin_hash = ?, jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ? AND pin_hash = ?",
+    [await hashPin(pinNovo), segredo, tenant, row.pin_hash],
+  );
+  // Outro pedido trocou no meio: este não vale.
+  if (!res.changes) return { ok: false, status: 401, error: "O PIN mudou enquanto você trocava — entre de novo." };
+  return { ok: true, token: await signOwnerToken(segredo, tenant, 24 * 60 * 60) };
+}
+
+/** O consultório tem PIN para conferir? (Sem PIN, o login nem conta tentativa.) */
+export async function temPinParaConferir(tenant: string): Promise<boolean> {
+  const row = await getOwnerAuth(tenant);
+  return !!row?.pin_hash;
 }
 
 /** Valida o PIN e devolve o token de sessão (24h). Hash antigo é refeito em PBKDF2. */

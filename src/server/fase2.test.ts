@@ -35,13 +35,13 @@ test("fase2: PIN do piloto só pelo suporte, segundo setup dá 409, login errado
   assert.equal(anonimo.res.status, 401);
   const bad = await req("/api/suporte/acesso/default", { method: "PUT", body: JSON.stringify({ pin: "12" }) }, comSuporte);
   assert.equal(bad.res.status, 400);
-  const created = await req("/api/suporte/acesso/default", { method: "PUT", body: JSON.stringify({ pin: "1234" }) }, comSuporte);
+  const created = await req("/api/suporte/acesso/default", { method: "PUT", body: JSON.stringify({ pin: "123456" }) }, comSuporte);
   assert.equal(created.res.status, 200);
   const again = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "5678" }) });
   assert.equal(again.res.status, 409);
   const wrong = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "9999" }) });
   assert.equal(wrong.res.status, 401);
-  const ok = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  const ok = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
   assert.equal(ok.res.status, 200);
   assert.ok(typeof ok.body.token === "string" && ok.body.token.split(".").length === 3);
   assert.equal(ok.body.tenant, "default");
@@ -49,10 +49,10 @@ test("fase2: PIN do piloto só pelo suporte, segundo setup dá 409, login errado
 
 test("fase2: com PIN criado, rotas do dono sem token são 401; com token, 200", async () => {
   const { req, db } = setup();
-  await req("/api/suporte/acesso/default", { method: "PUT", body: JSON.stringify({ pin: "1234" }) }, comSuporte);
+  await req("/api/suporte/acesso/default", { method: "PUT", body: JSON.stringify({ pin: "123456" }) }, comSuporte);
   const semToken = await req("/api/owner/resumo", undefined, { authorization: "" });
   assert.equal(semToken.res.status, 401);
-  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
   const token = login.body.token as string;
   const comToken = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${token}` });
   assert.equal(comToken.res.status, 200);

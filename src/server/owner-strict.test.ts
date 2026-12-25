@@ -91,12 +91,12 @@ test("owner-strict: sessão por PIN do piloto = 200", async () => {
   // O PIN do piloto é criado pelo suporte (sem token, o setup não cria).
   const setupPin = await req("/api/suporte/acesso/default", {
     method: "PUT",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432100" }),
   }, { authorization: `Bearer ${SUPORTE}` });
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
   const login = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432100" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const token = login.body.token as string;

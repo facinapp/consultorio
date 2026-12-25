@@ -20,6 +20,7 @@ function bancoComoD1(): { db: Database; tabelas: () => string[] } {
     all: (sql, params) => db.all(sql, params),
     get: (sql, params) => db.get(sql, params),
     run: (sql, params) => db.run(sql, params),
+    batch: (instrucoes) => db.batch(instrucoes),
     async exec(sql: string) {
       const comandos = sql.split(";").map((parte) => parte.trim()).filter(Boolean);
       if (comandos.length > 1 || sql.includes("\n")) {

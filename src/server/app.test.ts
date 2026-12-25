@@ -72,9 +72,10 @@ test("API: agendamento público cria AGD-N com termo e código", async () => {
   const meus = await req(`/api/public/meus-agendamentos?telefone=(81) 99999-8888&codigo=${body.identifier}`);
   assert.equal(meus.body.agendamentos.length, 1);
   assert.equal(meus.body.agendamentos[0].identifier, body.identifier);
-  // Só o número (o código antigo, sequencial) não acha o agendamento.
+  // Só o número (o formato antigo, sequencial) é recusado: fale com o consultório.
   const soNumero = await req("/api/public/meus-agendamentos?telefone=(81) 99999-8888&codigo=AGD-1");
-  assert.equal(soNumero.body.agendamentos.length, 0);
+  assert.equal(soNumero.res.status, 400);
+  assert.ok(String(soNumero.body.error).includes("fale com o consultório"));
 });
 
 test("API: agendamento rejeita telefone sem DDD, termo não aceito e domingo fechado", async () => {

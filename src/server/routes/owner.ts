@@ -9,9 +9,9 @@
  * paciente com todo o histórico dele (agendamentos, lembretes, envios).
  */
 import { Hono } from "hono";
-import { get, query, run } from "../db.ts";
+import { get, query, run, batch } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta, trocarPinDoDono, temPinParaConferir } from "../lib/auth.ts";
 import { LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio } from "../core/limite.ts";
 import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 import { createBooking, cancelBooking } from "../lib/create-booking.ts";
@@ -58,6 +58,11 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  // Sem PIN para conferir (consultório que não existe ou só com conta), não
+  // há o que adivinhar: responde sem gravar linha de tentativa.
+  if (!(await temPinParaConferir(tenant))) {
+    return c.json({ error: "Nenhum PIN criado para este consultório." }, 401);
+  }
   // Conta ANTES de conferir o PIN, numa instrução só (core/limite.ts):
   // pedidos em paralelo não passam do limite, e cada bloqueio seguido dobra.
   const chaveConta = `pin:${tenant}`;
@@ -66,6 +71,27 @@ ownerRoutes.post("/api/owner/login", async (c) => {
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
   if (!result.ok) return c.json({ error: result.error }, 401);
   await limparTentativas(chaveConta);
+  return c.json({ ok: true, token: result.token, tenant });
+});
+
+// Criar ou trocar o PIN, já logado. Com PIN existente, pede o PIN atual ou a
+// senha da conta (com o mesmo limite do login: conferir um é adivinhar). O
+// token novo volta na resposta; os antigos deixam de valer.
+ownerRoutes.put("/api/owner/pin", async (c) => {
+  const tenant = tenantId(c);
+  if (!(await requireOwner(c))) return c.json({ error: "Login necessário." }, 401);
+  const body = await c.req.json().catch(() => null) as { pin?: string; pin_atual?: string; senha?: string } | null;
+  const temPin = await temPinParaConferir(tenant);
+  const chaveConta = `pin:${tenant}`;
+  if (temPin) {
+    const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  }
+  const result = await trocarPinDoDono(tenant, String(body?.pin ?? ""), {
+    pinAtual: body?.pin_atual, senha: body?.senha,
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+  if (temPin) await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
@@ -362,14 +388,14 @@ ownerRoutes.delete("/api/owner/pacientes/:id", async (c) => {
     ? await get<{ id: number }>("SELECT id FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant])
     : null;
   if (!paciente) return c.json({ error: "Paciente não encontrado." }, 404);
-  await run(
-    `DELETE FROM lembretes_fila WHERE tenant_id = ? AND agendamento_id IN
-       (SELECT id FROM agendamentos WHERE tenant_id = ? AND paciente_id = ?)`,
-    [tenant, tenant, pacienteId],
-  );
-  await run("DELETE FROM mensagem_envios WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]);
-  await run("DELETE FROM agendamentos WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]);
-  await run("DELETE FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant]);
+  // Numa transação só: uma falha no meio não deixa histórico sem paciente.
+  await batch([
+    [`DELETE FROM lembretes_fila WHERE tenant_id = ? AND agendamento_id IN
+       (SELECT id FROM agendamentos WHERE tenant_id = ? AND paciente_id = ?)`, [tenant, tenant, pacienteId]],
+    ["DELETE FROM mensagem_envios WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]],
+    ["DELETE FROM agendamentos WHERE tenant_id = ? AND paciente_id = ?", [tenant, pacienteId]],
+    ["DELETE FROM pacientes WHERE id = ? AND tenant_id = ?", [pacienteId, tenant]],
+  ]);
   return c.json({ ok: true });
 });
 

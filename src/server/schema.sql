@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS tenants (
   slug_trocado_em TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
+-- Endereços que um consultório já usou e trocou: ficam reservados para
+-- sempre (cadastro e troca nunca os pegam; a agenda pública responde 404).
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  trocado_em TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_slugs_antigos_tenant ON slugs_antigos(tenant_id);
 CREATE TABLE IF NOT EXISTS tenant_contas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL,

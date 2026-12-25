@@ -19,7 +19,6 @@ import { get, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidTimeBR, isValidPhoneBR, minutesToTime } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
 import { getSettings, horarioDoDia, isFolga, pixDaLoja, nomeDaLoja, type Settings } from "./settings.ts";
-import { vagasOcupadas } from "./bookings.ts";
 import { calcularSinal } from "./retencao.ts";
 import { buildPixPayload } from "../core/pix.ts";
 
@@ -36,6 +35,9 @@ export interface CreateBookingInput {
   /** O paciente marcou o termo agora (agenda pública). O painel passa false. */
   termoAceito: boolean;
   origem?: string;
+  /** Chamado depois de toda a validação e antes de gravar qualquer coisa
+   * (a agenda pública conta o limite aqui). Texto = bloqueado (429). */
+  antesDeGravar?: () => Promise<string | null>;
 }
 
 /** Versão do termo de consentimento mostrado na agenda pública. */
@@ -44,6 +46,8 @@ export const TERMO_VERSAO = "2026-12";
 export interface CreateBookingResult {
   ok: boolean;
   error?: string;
+  /** `antesDeGravar` barrou (limite): a rota responde 429. */
+  bloqueado?: boolean;
   bookingId?: number;
   identifier?: string;
   pacienteId?: number;
@@ -129,6 +133,11 @@ export async function createBooking(
     return { ok: false, error: `Agende com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` };
   }
 
+  if (input.antesDeGravar) {
+    const bloqueio = await input.antesDeGravar();
+    if (bloqueio) return { ok: false, error: bloqueio, bloqueado: true };
+  }
+
   let paciente = await get<{ id: number; name: string }>(
     "SELECT id, name FROM pacientes WHERE tenant_id = ? AND phone = ?",
     [tenant, telefone],
@@ -155,8 +164,6 @@ export async function createBooking(
     );
   }
 
-  const ocupadas = await vagasOcupadas(tenant, aula.id, profissional.id, input.data, input.hora);
-  const listaEspera = ocupadas >= aula.capacidade;
 
   const total = aula.price;
 
@@ -171,16 +178,25 @@ export async function createBooking(
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";
 
   const identifier = await nextBookingIdentifier();
-  const status = listaEspera ? "lista_espera" : "agendado";
-  const res = await run(
+  // Vaga ou lista de espera decidida na própria instrução que grava: dois
+  // pedidos ao mesmo tempo para a última vaga não entram os dois como
+  // "agendado" (antes, contar e gravar eram dois passos).
+  const gravado = await get<{ id: number; status: string }>(
     `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, termo_aceito_em, termo_versao, total, sinal_valor, sinal_status, sinal_pix)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE '' END, ?, ?, ?, ?, ?)`,
-    [tenant, identifier, paciente.id, aula.id, profissional.id, input.data, input.hora, fimHora, status,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+       CASE WHEN (SELECT COUNT(*) FROM agendamentos WHERE tenant_id = ? AND tipo_id = ? AND profissional_id = ? AND scheduled_date = ? AND start_time = ?
+                  AND status IN ('agendado', 'confirmado', 'concluido')) >= ? THEN 'lista_espera' ELSE 'agendado' END,
+       ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE '' END, ?, ?, ?, ?, ?)
+     RETURNING id, status`,
+    [tenant, identifier, paciente.id, aula.id, profissional.id, input.data, input.hora, fimHora,
+     tenant, aula.id, profissional.id, input.data, input.hora, aula.capacidade,
      input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(),
      aceitou ? 1 : 0, aceitou ? 1 : 0, aceitou ? TERMO_VERSAO : "", total,
      sinalValor, sinalStatus, sinalPix],
   );
-  const bookingId = Number(res.lastInsertRowid);
+  if (!gravado) return { ok: false, error: "Não consegui gravar o agendamento — tente de novo." };
+  const bookingId = Number(gravado.id);
+  const listaEspera = gravado.status === "lista_espera";
   return {
     ok: true,
     bookingId,

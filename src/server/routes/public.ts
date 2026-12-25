@@ -8,9 +8,11 @@
  * Dado clínico (observações), telefone, nome e valores do paciente NUNCA
  * saem por aqui. Quem sabe o telefone E o código do agendamento vê só data,
  * hora, tipo de consulta, profissional e status (`agendamentoPublico`); só o
- * telefone não abre nada. As buscas têm limite por IP e por telefone, o
- * agendamento tem limite por IP e consultório, e um consultório que não
- * existe responde 404 em todas as rotas daqui.
+ * telefone não abre nada, e só códigos novos (com o final aleatório) abrem:
+ * os antigos `AGD-N` eram sequenciais e adivinháveis. As buscas têm limite
+ * por consultório e IP, o agendamento também (contado só depois de o pedido
+ * passar na validação), e um consultório que não existe (ou um endereço
+ * antigo, já trocado) responde 404 em todas as rotas daqui.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -18,6 +20,7 @@ import { tenantId } from "../lib/tenancy.ts";
 import { getSettings, horarioDoDia, isFolga, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import { createBooking, cancelBooking } from "../lib/create-booking.ts";
 import { getBookingByIdentifier, vagasOcupadas, promoverListaEspera, type BookingRow } from "../lib/bookings.ts";
+import { codigoPublicoValido } from "../lib/identifiers.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, isValidTimeBR, minutesToTime } from "../../shared/format.ts";
 import { LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
@@ -44,18 +47,34 @@ export function agendamentoPublico(b: BookingRow | null) {
 }
 
 /**
- * Limite das rotas que procuram, cancelam ou remarcam por código e
- * telefone: por IP e pelo telefone no consultório (10 em 15 min, cada
- * bloqueio seguido dobra). O telefone conta também para quem troca de IP
- * tentando adivinhar o código de uma pessoa conhecida.
+ * IP para as chaves de limite público. IPv6 conta pelo bloco /64: uma casa
+ * ou um celular recebe o /64 inteiro, e trocar de endereço dentro dele não
+ * pode valer como outra pessoa.
  */
-async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0], tenant: string, telefone: string): Promise<string | null> {
-  const espera = await tentar([
-    [`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA],
-    [`consulta:${tenant}:${telefone}`, LIMITE_CONSULTA],
-  ]);
+export function ipParaLimite(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [cabeca, cauda = ""] = ip.toLowerCase().split("%")[0].split("::");
+  const a = cabeca ? cabeca.split(":") : [];
+  const b = ip.includes("::") && cauda ? cauda.split(":") : [];
+  const meio = ip.includes("::") ? Array(Math.max(0, 8 - a.length - b.length)).fill("0") : [];
+  const grupos = [...a, ...meio, ...b].slice(0, 4).map((g) => (g || "0").replace(/^0+(?=.)/, ""));
+  return `${grupos.join(":")}::/64`;
+}
+
+/**
+ * Limite das rotas que procuram, cancelam ou remarcam por código e
+ * telefone: por consultório e IP (20 em 15 min, sem dobrar). Não conta por
+ * telefone: com o código novo (30 bits aleatórios) adivinhar é inviável, e
+ * uma chave por telefone deixava qualquer um travar a consulta de um
+ * paciente mandando pedidos com o telefone dele.
+ */
+async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0], tenant: string): Promise<string | null> {
+  const espera = await tentar([[`consulta:${tenant}:${ipParaLimite(ipDoPedido(c))}`, LIMITE_CONSULTA]]);
   return espera > 0 ? mensagemBloqueio(espera) : null;
 }
+
+/** Código antigo (só número) não abre nada pela agenda pública. */
+const ERRO_CODIGO_ANTIGO = "Este código é de um agendamento antigo. Para consultar, cancelar ou remarcar, fale com o consultório.";
 
 /**
  * Rotas públicas de um consultório que não existe (sem linha em `tenants`
@@ -66,7 +85,13 @@ publicRoutes.use("/api/public/*", async (c, next) => {
   const tenant = tenantId(c);
   if (tenant !== DEFAULT_TENANT) {
     const existe = await get<{ n: number }>("SELECT 1 as n FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
-    if (!existe) return c.json({ error: "Consultório não encontrado." }, 404);
+    if (!existe) {
+      // Endereço antigo de um consultório que trocou: nada é criado nele;
+      // a resposta aponta o endereço novo para a vitrine poder mandar para lá.
+      const antigo = await get<{ tenant_id: string }>("SELECT tenant_id FROM slugs_antigos WHERE slug = ?", [tenant]).catch(() => null);
+      if (antigo) return c.json({ error: "Este consultório mudou de endereço.", tenant_novo: antigo.tenant_id }, 404);
+      return c.json({ error: "Consultório não encontrado." }, 404);
+    }
   }
   await next();
 });
@@ -180,10 +205,14 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     termo_aceito?: boolean;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
-  // Por IP e consultório: 10 agendamentos por hora. Sem teto global por
-  // consultório, que deixaria qualquer um de fora travar a agenda dele.
-  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  // Limite por consultório e IP (IPv6 pelo /64), contado só depois de o
+  // pedido passar na validação (createBooking chama `antesDeGravar`): erro
+  // de formulário não trava quem está atrás do mesmo IP. Sem teto global
+  // por consultório, que deixaria qualquer um de fora travar a agenda dele.
+  const antesDeGravar = async () => {
+    const espera = await tentar([[`pub:${tenant}:${ipParaLimite(ipDoPedido(c))}`, LIMITE_PUBLICO]]);
+    return espera > 0 ? mensagemBloqueio(espera) : null;
+  };
   const marcaNova = await podeMarcarConsulta(tenant);
   if (!marcaNova.ok) {
     return c.json({ error: "Este consultório não está abrindo horário novo agora. Se você já tem consulta marcada, ela continua valendo." }, 403);
@@ -219,10 +248,11 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
       observacoes: body.observacoes ?? "",
       termoAceito: body.termo_aceito === true,
       origem: "agendamento_publico",
+      antesDeGravar,
     },
     (c.env ?? {}) as Record<string, unknown>,
   );
-  if (!result.ok) return c.json({ error: result.error }, 400);
+  if (!result.ok) return c.json({ error: result.error }, result.bloqueado ? 429 : 400);
   const settings = await getSettings(tenant);
   const shopName = nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
@@ -245,7 +275,7 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
 
 /**
  * Consulta de um agendamento pelo próprio paciente: exige o telefone E o
- * código (AGD-N-XXXXXX, com final aleatório). Só o telefone não basta: telefone é enumerável, e saber
+ * código novo (AGD-N-XXXXXX, com final aleatório). Só o telefone não basta: telefone é enumerável, e saber
  * que alguém é paciente de um consultório (e de qual tipo de consulta) já é
  * dado de saúde. Resposta mínima (`agendamentoPublico`).
  */
@@ -256,7 +286,8 @@ publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
   const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   if (!codigo) return c.json({ error: "Informe o código do agendamento." }, 400);
-  const bloqueio = await limiteConsulta(c, tenant, telefone);
+  if (!codigoPublicoValido(codigo)) return c.json({ error: ERRO_CODIGO_ANTIGO }, 400);
+  const bloqueio = await limiteConsulta(c, tenant);
   if (bloqueio) return c.json({ error: bloqueio }, 429);
   const booking = await getBookingByIdentifier(tenant, codigo);
   if (!booking || booking.paciente_phone !== telefone) return c.json({ agendamentos: [] });
@@ -270,7 +301,8 @@ publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  const bloqueio = await limiteConsulta(c, tenant, telefone);
+  if (!codigoPublicoValido(identifier)) return c.json({ error: ERRO_CODIGO_ANTIGO }, 400);
+  const bloqueio = await limiteConsulta(c, tenant);
   if (bloqueio) return c.json({ error: bloqueio }, 429);
   const booking = await getBookingByIdentifier(tenant, identifier);
   if (!booking || booking.paciente_phone !== telefone) {
@@ -294,7 +326,8 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   if (!isValidDateBR(String(body?.data ?? ""))) return c.json({ error: "Data inválida." }, 400);
-  const bloqueio = await limiteConsulta(c, tenant, telefone);
+  if (!codigoPublicoValido(identifier)) return c.json({ error: ERRO_CODIGO_ANTIGO }, 400);
+  const bloqueio = await limiteConsulta(c, tenant);
   if (bloqueio) return c.json({ error: bloqueio }, 429);
   const booking = await getBookingByIdentifier(tenant, identifier);
   if (!booking || booking.paciente_phone !== telefone) {

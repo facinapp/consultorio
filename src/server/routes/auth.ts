@@ -23,7 +23,7 @@
  * consultório com e-mail de terceiros e devolvia o tenant de qualquer e-mail).
  */
 import { Hono } from "hono";
-import { get, run } from "../db.ts";
+import { get, run, batch } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { signOwnerToken, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import { verificarIdTokenGoogle } from "../core/google.ts";
@@ -52,6 +52,7 @@ export const TABELAS_DO_TENANT = [
   "tenant_contas", "owner_auth", "configuracoes", "profissionais", "folgas_profissional",
   "tipos_consulta", "pacientes", "agendamentos", "lembretes_fila",
   "mensagens_agendadas", "mensagem_envios", "tenant_plano", "uso_mensal", "uso_eventos",
+  "slugs_antigos",
 ];
 
 /**
@@ -78,6 +79,11 @@ export async function usoDoEndereco(slug: string): Promise<"livre" | "soltas" | 
     return !!row;
   };
   if (await temLinha("tenants")) return "ocupado";
+  // Endereço que um consultório já usou fica reservado para sempre: os links,
+  // o QR e o Pix do sinal que os pacientes têm apontam para ele.
+  const antigo = await get<{ n: number }>("SELECT 1 as n FROM slugs_antigos WHERE slug = ?", [slug])
+    .catch(() => ({ n: 1 }));
+  if (antigo) return "ocupado";
   let soltas = false;
   for (const tabela of TABELAS_DO_TENANT) {
     if (!(await temLinha(tabela))) continue;
@@ -116,6 +122,9 @@ async function issueToken(tenant: string): Promise<string> {
 /** Endereço já é de alguém: o cadastro não cria nada e responde 409. */
 export class EnderecoEmUso extends Error {}
 
+/** E-mail já tem conta (dois cadastros ao mesmo tempo): 409, nada fica criado. */
+export class EmailEmUso extends Error {}
+
 /**
  * Cria o consultório de um cadastro novo (e-mail ou Google). Nunca entra num
  * endereço em uso (`usoDoEndereco`) nem reaproveita uma linha de
@@ -123,7 +132,7 @@ export class EnderecoEmUso extends Error {}
  * com o segredo de outro consultório.
  */
 async function criarConsultorio(
-  email: string, nomeConsultorio: string, googleSub?: string,
+  email: string, nomeConsultorio: string, googleSub?: string, senhaHash = "",
 ): Promise<string> {
   let slug = slugifyTenant(nomeConsultorio) || slugifyTenant(email.split("@")[0]);
   if (!isValidTenantSlug(slug)) slug = `consultorio-${Date.now().toString(36)}`;
@@ -137,23 +146,24 @@ async function criarConsultorio(
     candidate = `${slug}-${n++}`;
     if (n > 200) throw new EnderecoEmUso("Não consegui criar um endereço para este nome.");
   }
-  // A linha de acesso é sempre nova. Se outro pedido criou uma no meio, desfaz.
-  const acesso = await run(
-    "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)",
-    [candidate, generateJwtSecret()],
-  );
-  if (!acesso.changes) {
+  // Acesso, conta e configurações numa transação só. A linha de acesso é
+  // sempre nova (INSERT sem OR IGNORE): se outro pedido criou uma no meio,
+  // ou se o mesmo e-mail se cadastrou ao mesmo tempo, nada fica gravado e a
+  // linha de `tenants` reservada acima é desfeita (sem consultório pela metade
+  // ocupando o endereço para sempre).
+  try {
+    await batch([
+      ["INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)", [candidate, generateJwtSecret()]],
+      ["INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, ?, ?)",
+        [candidate, email, nomeConsultorio, senhaHash, googleSub ?? ""]],
+      ["INSERT OR IGNORE INTO configuracoes (tenant_id, nome, whatsapp) VALUES (?, ?, '')", [candidate, nomeConsultorio]],
+    ]);
+  } catch {
     await run("DELETE FROM tenants WHERE tenant_id = ? AND slug_trocado_em = ''", [candidate]);
+    const dupe = await get<{ n: number }>("SELECT 1 as n FROM tenant_contas WHERE email = ?", [email]).catch(() => null);
+    if (dupe) throw new EmailEmUso("Este e-mail já tem conta.");
     throw new EnderecoEmUso("Este endereço já está em uso.");
   }
-  await run(
-    "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, '', ?)",
-    [candidate, email, nomeConsultorio, googleSub ?? ""],
-  );
-  await run(
-    "INSERT OR IGNORE INTO configuracoes (tenant_id, nome, whatsapp) VALUES (?, ?, '')",
-    [candidate, nomeConsultorio],
-  );
   await seedTenant(candidate);
   return candidate;
 }
@@ -179,13 +189,12 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
   let tenant: string;
   try {
-    tenant = await criarConsultorio(email, nomeConsultorio);
+    tenant = await criarConsultorio(email, nomeConsultorio, undefined, await hashPin(senha));
   } catch (err) {
+    if (err instanceof EmailEmUso) return c.json({ error: "Este e-mail já tem conta." }, 409);
     if (err instanceof EnderecoEmUso) return c.json({ error: "Não consegui criar a conta com este nome — tente outro nome." }, 409);
     throw err;
   }
-  const senhaHash = await hashPin(senha);
-  await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [senhaHash, email]);
   const token = await issueToken(tenant);
   return c.json({ ok: true, token, tenant }, 201);
 });
@@ -228,9 +237,17 @@ authRoutes.post("/api/auth/google", async (c) => {
   // liga nada: o cadastro por e-mail não confirma o e-mail, então alguém
   // pode ter criado antes uma conta com o e-mail da vítima e uma senha dele;
   // ligar o Google a ela poria a vítima dentro do consultório do atacante.
-  const conta = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
+  //
+  // O id ligado também precisa bater com o e-mail: o código antigo gravava o
+  // `google_sub` de um token sem assinatura em qualquer conta, então um id
+  // pode ter sido plantado pelo atacante na conta da vítima. Com o token
+  // verdadeiro dele (outro e-mail), a conta da vítima não abre.
+  const conta = await get<{ tenant_id: string; email: string }>(
+    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   ).catch(() => null);
+  if (conta && String(conta.email ?? "").trim().toLowerCase() !== String(claims.email ?? "").trim().toLowerCase()) {
+    return c.json({ error: "Esta conta Google não é a do e-mail deste consultório — entre com e-mail e senha ou fale com o suporte." }, 409);
+  }
   if (conta) {
     const token = await issueToken(conta.tenant_id);
     return c.json({ ok: true, token, tenant: conta.tenant_id });
@@ -249,6 +266,7 @@ authRoutes.post("/api/auth/google", async (c) => {
   try {
     tenant = await criarConsultorio(claims.email, nomeConsultorio, claims.sub);
   } catch (err) {
+    if (err instanceof EmailEmUso) return c.json({ error: "Este e-mail já tem conta com senha — entre com e-mail e senha." }, 409);
     if (err instanceof EnderecoEmUso) return c.json({ error: "Não consegui criar a conta com este nome — tente outro nome." }, 409);
     throw err;
   }
@@ -299,9 +317,32 @@ authRoutes.post("/api/auth/slug", async (c) => {
       await run(`DELETE FROM ${table} WHERE tenant_id = ?`, [slug]);
     }
   }
-  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
-  for (const table of TABELAS_DO_TENANT) {
-    await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
+  // Uma troca só, mesmo com dois pedidos ao mesmo tempo (duplo clique, nova
+  // tentativa do navegador): o primeiro UPDATE só passa enquanto o endereço
+  // ainda não foi trocado, e o segundo pedido recebe 409 sem mover nada.
+  // Antes, dois pedidos para destinos diferentes partiam o consultório em dois.
+  const reserva = await run(
+    "UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+    [slug, tenant],
+  ).catch(() => null);
+  if (!reserva?.changes) {
+    return c.json({ error: "Este endereço já está em uso ou a troca já foi feita." }, 409);
+  }
+  // O resto vai numa transação só: ou o consultório inteiro muda, ou nada.
+  // O endereço antigo fica reservado (slugs_antigos). Plano e uso do mês
+  // trocam com OR REPLACE: uma rota aberta pode ter lido o endereço novo no
+  // meio e criado uma linha vazia dele.
+  try {
+    await batch([
+      ["INSERT INTO slugs_antigos (slug, tenant_id) VALUES (?, ?)", [tenant, slug]],
+      ...TABELAS_DO_TENANT.map((table): [string, unknown[]] => [
+        `UPDATE${TABELAS_SOLTAS.includes(table) ? " OR REPLACE" : ""} ${table} SET tenant_id = ? WHERE tenant_id = ?`,
+        [slug, tenant],
+      ]),
+    ]);
+  } catch (err) {
+    await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = '' WHERE tenant_id = ?", [tenant, slug]);
+    throw err;
   }
   const token = await issueToken(slug);
   return c.json({ ok: true, tenant: slug, token });
