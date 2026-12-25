@@ -22,7 +22,7 @@
  */
 import { Hono } from "hono";
 import { get, run } from "../db.ts";
-import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
+import { tenantId, slugifyTenant, isValidTenantSlug, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { signOwnerToken, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import { verificarIdTokenGoogle } from "../core/google.ts";
 import {
@@ -51,6 +51,43 @@ export const TABELAS_DO_TENANT = [
   "mensagens_agendadas", "mensagem_envios", "tenant_plano", "uso_mensal", "uso_eventos",
 ];
 
+/**
+ * Tabelas que uma rota sem dono pode ter criado para um endereço que ainda
+ * não é de ninguém (plano e uso do mês lidos com ?tenant=). São as ÚNICAS
+ * que a troca de endereço pode apagar no destino, e só quando nenhuma outra
+ * tabela tem linha dele.
+ */
+const TABELAS_SOLTAS = ["tenant_plano", "uso_mensal"];
+
+/**
+ * O endereço está em uso? "ocupado" quando QUALQUER tabela do tenant tem
+ * linha dele (tenants, owner_auth, conta, configurações, pacientes,
+ * agendamentos...): um consultório antigo pode ter dados e acesso sem linha
+ * em `tenants` (setup de PIN de antes do cadastro). "soltas" quando só há
+ * linhas de TABELAS_SOLTAS (e nenhum plano pago). Erro ao ler conta como
+ * ocupado: na dúvida, nunca entrega o endereço.
+ */
+export async function usoDoEndereco(slug: string): Promise<"livre" | "soltas" | "ocupado"> {
+  if (slug === DEFAULT_TENANT) return "ocupado";
+  const temLinha = async (tabela: string): Promise<boolean> => {
+    const row = await get<{ n: number }>(`SELECT 1 as n FROM ${tabela} WHERE tenant_id = ? LIMIT 1`, [slug])
+      .catch(() => ({ n: 1 }));
+    return !!row;
+  };
+  if (await temLinha("tenants")) return "ocupado";
+  let soltas = false;
+  for (const tabela of TABELAS_DO_TENANT) {
+    if (!(await temLinha(tabela))) continue;
+    if (!TABELAS_SOLTAS.includes(tabela)) return "ocupado";
+    soltas = true;
+  }
+  if (!soltas) return "livre";
+  const pago = await get<{ n: number }>("SELECT 1 as n FROM tenant_plano WHERE tenant_id = ? AND plano = 'pago'", [slug])
+    .catch(() => ({ n: 1 }));
+  return pago ? "ocupado" : "soltas";
+}
+
+/** Segredo do token de um tenant que JÁ tem conta (login). */
 async function tenantSecret(tenant: string): Promise<string> {
   const row = await get<{ jwt_secret: string }>(
     "SELECT jwt_secret FROM owner_auth WHERE tenant_id = ?", [tenant],
@@ -73,21 +110,39 @@ async function issueToken(tenant: string): Promise<string> {
   return signOwnerToken(await tenantSecret(tenant), tenant, 24 * 60 * 60);
 }
 
-async function findOrCreateTenantForEmail(
+/** Endereço já é de alguém: o cadastro não cria nada e responde 409. */
+export class EnderecoEmUso extends Error {}
+
+/**
+ * Cria o consultório de um cadastro novo (e-mail ou Google). Nunca entra num
+ * endereço em uso (`usoDoEndereco`) nem reaproveita uma linha de
+ * `owner_auth` que já existe: o token do cadastro novo nunca sai assinado
+ * com o segredo de outro consultório.
+ */
+async function criarConsultorio(
   email: string, nomeConsultorio: string, googleSub?: string,
-): Promise<{ tenant: string; created: boolean }> {
-  const existing = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE email = ?", [email],
-  ).catch(() => null);
-  if (existing?.tenant_id) return { tenant: existing.tenant_id, created: false };
+): Promise<string> {
   let slug = slugifyTenant(nomeConsultorio) || slugifyTenant(email.split("@")[0]);
   if (!isValidTenantSlug(slug)) slug = `consultorio-${Date.now().toString(36)}`;
   let candidate = slug;
   let n = 2;
-  while (await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [candidate]).catch(() => null)) {
+  for (;;) {
+    if ((await usoDoEndereco(candidate)) === "livre") {
+      const res = await run("INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) VALUES (?, ?, '')", [candidate, nomeConsultorio]);
+      if (res.changes) break;
+    }
     candidate = `${slug}-${n++}`;
+    if (n > 200) throw new EnderecoEmUso("Não consegui criar um endereço para este nome.");
   }
-  await run("INSERT INTO tenants (tenant_id, nome, whatsapp) VALUES (?, ?, '')", [candidate, nomeConsultorio]);
+  // A linha de acesso é sempre nova. Se outro pedido criou uma no meio, desfaz.
+  const acesso = await run(
+    "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)",
+    [candidate, generateJwtSecret()],
+  );
+  if (!acesso.changes) {
+    await run("DELETE FROM tenants WHERE tenant_id = ? AND slug_trocado_em = ''", [candidate]);
+    throw new EnderecoEmUso("Este endereço já está em uso.");
+  }
   await run(
     "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, '', ?)",
     [candidate, email, nomeConsultorio, googleSub ?? ""],
@@ -96,10 +151,8 @@ async function findOrCreateTenantForEmail(
     "INSERT OR IGNORE INTO configuracoes (tenant_id, nome, whatsapp) VALUES (?, ?, '')",
     [candidate, nomeConsultorio],
   );
-  // A conta nasce já com a linha de acesso: ninguém "reserva" o PIN dela.
-  await tenantSecret(candidate);
   await seedTenant(candidate);
-  return { tenant: candidate, created: true };
+  return candidate;
 }
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
@@ -119,7 +172,13 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
     "SELECT email FROM tenant_contas WHERE email = ?", [email],
   ).catch(() => null);
   if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
-  const { tenant } = await findOrCreateTenantForEmail(email, nomeConsultorio);
+  let tenant: string;
+  try {
+    tenant = await criarConsultorio(email, nomeConsultorio);
+  } catch (err) {
+    if (err instanceof EnderecoEmUso) return c.json({ error: "Não consegui criar a conta com este nome — tente outro nome." }, 409);
+    throw err;
+  }
   const senhaHash = await hashPin(senha);
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [senhaHash, email]);
   await registrarTentativa(chaveIp, LIMITE_CADASTRO);
@@ -175,10 +234,16 @@ authRoutes.post("/api/auth/google", async (c) => {
   const espera = await segundosBloqueado([chaveIp]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const nomeConsultorio = String(body?.nome_consultorio ?? claims.nome ?? "").trim() || "Meu consultório";
-  const { tenant, created } = await findOrCreateTenantForEmail(claims.email, nomeConsultorio, claims.sub);
+  let tenant: string;
+  try {
+    tenant = await criarConsultorio(claims.email, nomeConsultorio, claims.sub);
+  } catch (err) {
+    if (err instanceof EnderecoEmUso) return c.json({ error: "Não consegui criar a conta com este nome — tente outro nome." }, 409);
+    throw err;
+  }
   await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   const token = await issueToken(tenant);
-  return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
+  return c.json({ ok: true, token, tenant, created: true }, 201);
 });
 
 /**
@@ -204,16 +269,16 @@ authRoutes.post("/api/auth/slug", async (c) => {
   if ((await vistaPlano(tenant)).plano === "pago") {
     return c.json({ error: "Com o plano pago ativo, a troca de endereço é feita pelo suporte." }, 403);
   }
-  const taken = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenants WHERE tenant_id = ?", [slug],
-  ).catch(() => null);
-  if (taken) return c.json({ error: "Este endereço já está em uso." }, 409);
-  // O endereço novo não tem dono (não está em `tenants`). Linhas soltas
-  // dele (ex.: uso ou plano lidos por uma visita à vitrine com ?tenant=)
-  // bateriam na chave primária no meio da troca, ou se misturariam aos
-  // dados do consultório.
-  for (const table of TABELAS_DO_TENANT) {
-    await run(`DELETE FROM ${table} WHERE tenant_id = ?`, [slug]);
+  // "Em uso" olha TODAS as tabelas do tenant, não só `tenants`: um
+  // consultório antigo sem linha em `tenants` continua sendo de alguém, e
+  // nada dele é apagado. Só linhas soltas de plano/uso (lidas por uma rota
+  // sem dono) saem, para não bater na chave primária no meio da troca.
+  const uso = await usoDoEndereco(slug);
+  if (uso === "ocupado") return c.json({ error: "Este endereço já está em uso." }, 409);
+  if (uso === "soltas") {
+    for (const table of TABELAS_SOLTAS) {
+      await run(`DELETE FROM ${table} WHERE tenant_id = ?`, [slug]);
+    }
   }
   await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
   for (const table of TABELAS_DO_TENANT) {

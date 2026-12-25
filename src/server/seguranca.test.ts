@@ -505,10 +505,14 @@ test("endereço: troca uma vez só, leva pacientes e histórico clínico, e não
   sqlite.prepare("INSERT INTO uso_mensal (tenant_id, mes, consultas_concluidas) VALUES (?, '2026-12', 3)").run(loja.tenant);
   sqlite.prepare("INSERT INTO uso_eventos (tenant_id, agendamento_id, mes) VALUES (?, 1, '2026-12')").run(loja.tenant);
   sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano) VALUES (?, 'gratis')").run(loja.tenant);
-  // Linhas soltas do endereço novo (ex.: visita à vitrine com ?tenant=) não quebram a troca.
+  // Só linhas soltas de plano/uso do endereço novo (lidas por rota sem dono) saem na troca.
   sqlite.prepare("INSERT INTO uso_mensal (tenant_id, mes, consultas_concluidas) VALUES ('endereco-novo', '2026-12', 99)").run();
   sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano) VALUES ('endereco-novo', 'gratis')").run();
-  sqlite.prepare("INSERT INTO configuracoes (tenant_id, nome) VALUES ('endereco-novo', 'Fantasma')").run();
+  // Configurações de um endereço já são de alguém: a troca recusa e não apaga.
+  sqlite.prepare("INSERT INTO configuracoes (tenant_id, nome) VALUES ('endereco-com-dono', 'Fantasma')").run();
+  const comDono = await req("POST", "/api/auth/slug", { slug: "endereco-com-dono" }, loja.auth);
+  assert.equal(comDono.status, 409);
+  assert.equal((sqlite.prepare("SELECT nome FROM configuracoes WHERE tenant_id = 'endereco-com-dono'").get() as { nome: string }).nome, "Fantasma");
 
   const semToken = await req("POST", "/api/auth/slug", { slug: "endereco-novo" }, { "x-facin-tenant": loja.tenant });
   assert.equal(semToken.status, 401);
@@ -543,4 +547,69 @@ test("endereço: troca uma vez só, leva pacientes e histórico clínico, e não
     authorization: `Bearer ${await signOwnerToken("segredo-piloto-de-teste", "default")}`,
   });
   assert.equal(piloto.status, 403);
+});
+
+/** Consultório antigo do setup de PIN de antes do cadastro: acesso, pacientes
+ * e agendamentos, mas sem linha em `tenants`. */
+async function consultorioOrfao(sqlite: ReturnType<typeof setup>["sqlite"], slug: string) {
+  const { hashPin } = await import("./core/cripto.ts");
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)").run(slug, await hashPin("4826"), `segredo-antigo-${slug}`);
+  const pac = sqlite.prepare("INSERT INTO pacientes (tenant_id, name, phone) VALUES (?, 'Paciente Antigo', '81944440000')").run(slug);
+  sqlite.prepare(
+    "INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, observacoes) VALUES (?, 'AGD-9001', ?, 1, 1, '2027-01-04', '08:00', '08:30', 'agendado', 'observacao-clinica-antiga')",
+  ).run(slug, Number(pac.lastInsertRowid));
+}
+
+function contagens(sqlite: ReturnType<typeof setup>["sqlite"], slug: string) {
+  const n = (t: string) => (sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = ?`).get(slug) as { n: number }).n;
+  return { owner_auth: n("owner_auth"), pacientes: n("pacientes"), agendamentos: n("agendamentos") };
+}
+
+test("endereço: troca para o endereço de um consultório antigo sem linha em tenants é 409 e não apaga nada", async () => {
+  const { req, sqlite } = setup();
+  await consultorioOrfao(sqlite, "clinica-legada");
+  const antes = contagens(sqlite, "clinica-legada");
+  const novo = await criarConsultorio(req, "Consultório Recém Chegado");
+  const troca = await req("POST", "/api/auth/slug", { slug: "clinica-legada" }, novo.auth);
+  assert.equal(troca.status, 409, JSON.stringify(troca.body));
+  assert.deepEqual(contagens(sqlite, "clinica-legada"), antes, "a troca apagou dados do consultório antigo");
+  const segredo = sqlite.prepare("SELECT jwt_secret FROM owner_auth WHERE tenant_id = 'clinica-legada'").get() as { jwt_secret: string };
+  assert.equal(segredo.jwt_secret, "segredo-antigo-clinica-legada");
+  // O dono antigo continua entrando com o PIN dele.
+  assert.equal((await req("POST", "/api/owner/login", { pin: "4826" }, { "x-facin-tenant": "clinica-legada" })).status, 200);
+});
+
+test("cadastro: nome que vira o endereço de um consultório antigo nunca recebe o acesso dele", async () => {
+  const { req, sqlite } = setup();
+  await consultorioOrfao(sqlite, "clinica-legada");
+  const r = await req("POST", "/api/auth/cadastro", {
+    email: "novo@clinica.com", senha: "senha123", nome_consultorio: "Clínica Legada",
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.notEqual(r.body.tenant, "clinica-legada", "o cadastro novo ficou com o endereço do consultório antigo");
+  const alvo = await req("GET", "/api/owner/pacientes", undefined, {
+    authorization: `Bearer ${r.body.token}`, "x-facin-tenant": "clinica-legada",
+  });
+  assert.equal(alvo.status, 401);
+  assert.ok(!alvo.texto.includes("observacao-clinica-antiga"));
+  const proprio = await req("GET", "/api/owner/pacientes", undefined, {
+    authorization: `Bearer ${r.body.token}`, "x-facin-tenant": r.body.tenant,
+  });
+  assert.equal(proprio.status, 200);
+  assert.ok(!proprio.texto.includes("observacao-clinica-antiga"));
+  assert.equal(contagens(sqlite, "clinica-legada").pacientes, 1);
+});
+
+test("migração: consultório antigo com acesso ganha a linha em tenants (o piloto não)", async () => {
+  const { sqlite } = setup();
+  await consultorioOrfao(sqlite, "clinica-legada");
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES ('default', '', 'x')").run();
+  const { readFileSync } = await import("node:fs");
+  const sql = readFileSync(new URL("./migrations/0002_seguranca.sql", import.meta.url), "utf-8")
+    .split("\n").filter((l) => l.startsWith("INSERT OR IGNORE INTO tenants"));
+  assert.equal(sql.length, 2);
+  for (const l of sql) sqlite.exec(l);
+  for (const l of sql) sqlite.exec(l);
+  const linhas = sqlite.prepare("SELECT tenant_id FROM tenants WHERE tenant_id IN ('clinica-legada', 'default')").all() as Array<{ tenant_id: string }>;
+  assert.deepEqual(linhas.map((l) => l.tenant_id), ["clinica-legada"]);
 });
