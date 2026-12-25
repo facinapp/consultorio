@@ -1022,3 +1022,17 @@ test("migração: consultório antigo só com dados (configurações e pacientes
   const linhas = sqlite.prepare("SELECT tenant_id, nome FROM tenants WHERE tenant_id LIKE 'leg-%' ORDER BY tenant_id").all() as Array<{ tenant_id: string; nome: string }>;
   assert.deepEqual(linhas.map((l) => [l.tenant_id, l.nome]), [["leg-b", "Clínica Leg B"], ["leg-c", ""], ["leg-d", "Clínica Leg D"]]);
 });
+
+test("migração: o aceite gravado pelo painel no código antigo é zerado; o do paciente fica", () => {
+  const { sqlite } = setup();
+  sqlite.prepare("INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, origem, termo_aceito) VALUES ('t', 'AGD-1', 1, 1, 1, '2027-01-04', '08:00', '08:30', 'agendado', 'painel', 1)").run();
+  sqlite.prepare("INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, origem, termo_aceito, termo_aceito_em) VALUES ('t', 'AGD-2', 1, 1, 1, '2027-01-04', '09:00', '09:30', 'agendado', 'agendamento_publico', 1, '2026-12-01 10:00:00')").run();
+  return import("node:fs").then(({ readFileSync }) => {
+    const sql = readFileSync(new URL("./migrations/0002_seguranca.sql", import.meta.url), "utf-8")
+      .split("\n").filter((l) => l.startsWith("UPDATE agendamentos SET termo_aceito"));
+    assert.equal(sql.length, 1);
+    sqlite.exec(sql[0]);
+    const linhas = sqlite.prepare("SELECT identifier, termo_aceito FROM agendamentos ORDER BY identifier").all() as Array<{ identifier: string; termo_aceito: number }>;
+    assert.deepEqual(linhas.map((l) => [l.identifier, l.termo_aceito]), [["AGD-1", 0], ["AGD-2", 1]]);
+  });
+});

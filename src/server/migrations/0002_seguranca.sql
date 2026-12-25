@@ -25,6 +25,9 @@
 --    fora (não troca de endereço).
 --  - Endereço antigo reservado para sempre depois de uma troca
 --    (slugs_antigos).
+--  - O código antigo exigia o termo também nos agendamentos do painel, sem
+--    o paciente ver: esse "aceite" não vale e é zerado (repetir depois do
+--    deploy, porque o código antigo continua gravando até lá).
 ALTER TABLE configuracoes ADD COLUMN pix_chave TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_nome TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_cidade TEXT NOT NULL DEFAULT '';
@@ -41,3 +44,4 @@ INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT t.tena
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT tenant_id, nome, whatsapp FROM configuracoes WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenants);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM pacientes WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenants);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM agendamentos WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenants);
+UPDATE agendamentos SET termo_aceito = 0 WHERE origem = 'painel' AND termo_aceito = 1 AND termo_aceito_em = '';
