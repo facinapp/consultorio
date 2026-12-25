@@ -1,32 +1,28 @@
 /**
- * Com o Cloudflare Access configurado, a API do dono aceita o token do
- * produto (conta ou PIN) sem o header do Access. Sem credencial, 401.
+ * A API do dono aceita só o token do produto (conta ou PIN), assinado com o
+ * segredo do tenant. Sem credencial, 401. Não existe mais Cloudflare Access.
  * O tenant do token precisa ser o tenant do pedido.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono, agendamentoNoBanco } from "./test-helpers.ts";
 import { run } from "./db.ts";
 
-const ACCESS_ENV = {
-  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-  CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-};
-
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never, FACIN_TENANT_ID: "default", ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
-      headers: { "content-type": "application/json", ...(headers ?? {}) },
+      headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) },
     }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req };
+  return { req, db };
 }
 
 const auth = (token: string, tenant?: string) => ({
@@ -34,8 +30,8 @@ const auth = (token: string, tenant?: string) => ({
   ...(tenant ? { "x-facin-tenant": tenant } : {}),
 });
 
-test("owner-strict: token de conta → rota de dono = 200 sem header do Access", async () => {
-  const { req } = setup(ACCESS_ENV);
+test("owner-strict: token de conta → rota de dono = 200", async () => {
+  const { req, db } = setup();
   const cad = await req("/api/auth/cadastro", {
     method: "POST",
     body: JSON.stringify({
@@ -62,7 +58,7 @@ test("owner-strict: token de conta → rota de dono = 200 sem header do Access",
 });
 
 test("owner-strict: sem token = 401; token de outro tenant = 401", async () => {
-  const { req } = setup(ACCESS_ENV);
+  const { req, db } = setup();
   const a = await req("/api/auth/cadastro", {
     method: "POST",
     body: JSON.stringify({ email: "a@clinica.com", senha: "senha123", nome_consultorio: "Clínica Alfa" }),
@@ -74,7 +70,7 @@ test("owner-strict: sem token = 401; token de outro tenant = 401", async () => {
   assert.equal(a.res.status, 201);
   assert.equal(b.res.status, 201);
 
-  const sem = await req("/api/owner/tipos");
+  const sem = await req("/api/owner/tipos", undefined, { authorization: "" });
   assert.equal(sem.res.status, 401);
 
   const cruzado = await req(
@@ -89,16 +85,18 @@ test("owner-strict: sem token = 401; token de outro tenant = 401", async () => {
   assert.equal(bad.res.status, 401);
 });
 
-test("owner-strict: sessão por PIN = 200 com Access configurado", async () => {
-  const { req } = setup(ACCESS_ENV);
-  const setupPin = await req("/api/owner/setup", {
-    method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
-  });
+test("owner-strict: sessão por PIN do piloto = 200", async () => {
+  const SUPORTE = "token-do-suporte-com-mais-de-24-caracteres";
+  const { req, db } = setup({ FACIN_SUPORTE_TOKEN: SUPORTE });
+  // O PIN do piloto é criado pelo suporte (sem token, o setup não cria).
+  const setupPin = await req("/api/suporte/acesso/default", {
+    method: "PUT",
+    body: JSON.stringify({ pin: "432100" }),
+  }, { authorization: `Bearer ${SUPORTE}` });
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
   const login = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432100" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const token = login.body.token as string;
@@ -106,12 +104,12 @@ test("owner-strict: sessão por PIN = 200 com Access configurado", async () => {
   assert.equal(tipos.res.status, 200, JSON.stringify(tipos.body));
   const me = await req("/api/owner/me", undefined, auth(token));
   assert.equal(me.res.status, 200);
-  assert.equal(me.body.iss, "pin");
+  assert.equal(me.body.iss, "facin");
   assert.equal(me.body.tenant, "default");
 });
 
 test("owner-strict: ajustes devolve tenants.nome quando configuracoes.nome está vazio e salva no campo", async () => {
-  const { req } = setup(ACCESS_ENV);
+  const { req, db } = setup();
   const cad = await req("/api/auth/cadastro", {
     method: "POST",
     body: JSON.stringify({
@@ -144,10 +142,10 @@ test("owner-strict: ajustes devolve tenants.nome quando configuracoes.nome está
   assert.equal(loja.body.nome, "Clínica Nome Salvo");
 });
 
-test("owner-strict: com Access configurado, sem credencial continua 401; públicas seguem 200", async () => {
-  const { req } = setup(ACCESS_ENV);
-  assert.equal((await req("/api/owner/resumo")).res.status, 401);
-  assert.equal((await req("/api/owner/caixa")).res.status, 401);
+test("owner-strict: sem credencial continua 401; públicas seguem 200", async () => {
+  const { req, db } = setup();
+  assert.equal((await req("/api/owner/resumo", undefined, { authorization: "" })).res.status, 401);
+  assert.equal((await req("/api/owner/caixa", undefined, { authorization: "" })).res.status, 401);
   const pub = await req("/api/public/tipos");
   assert.equal(pub.res.status, 200);
   assert.equal(pub.body.tipos.length, 5);

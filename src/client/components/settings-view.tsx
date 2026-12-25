@@ -1,6 +1,6 @@
-/** Ajustes do consultório: nome, horários, lembretes e sinal. */
+/** Ajustes do consultório: nome, horários, lembretes, sinal e Pix. */
 import { useEffect, useState } from "preact/hooks";
-import { api, textoErro } from "../api";
+import { api, setToken, textoErro } from "../api";
 import { DIAS } from "../lib/apresentacao";
 import type { PlanoVista } from "./plano-types";
 import { ErrorState } from "./ui/error-state";
@@ -25,6 +25,9 @@ interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana?: string[];
 }
 
@@ -179,36 +182,102 @@ export function SettingsView(props: { plano?: PlanoVista | null; onPlano?: () =>
             </div>
           )}
 
+          <h2 style={{ fontSize: 18, margin: "24px 0 12px" }}>Pix do consultório</h2>
+          <p style={{ margin: "0 0 8px", color: "#57534C", fontSize: 13 }}>O sinal cai nesta chave. Sem chave, a agenda não mostra Pix.</p>
+          <label class="label" htmlFor="cfg-pix-chave">Chave Pix (CPF/CNPJ só números, celular com +55, e-mail ou chave aleatória)</label>
+          <input
+            id="cfg-pix-chave" class="field" autoComplete="off" maxLength={77}
+            value={settings.pix_chave ?? ""}
+            onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+          />
+          <div style={{ marginTop: 12 }}>
+            <label class="label" htmlFor="cfg-pix-nome">Nome de quem recebe</label>
+            <input
+              id="cfg-pix-nome" class="field" maxLength={25}
+              value={settings.pix_nome ?? ""}
+              onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+            />
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <label class="label" htmlFor="cfg-pix-cidade">Cidade</label>
+            <input
+              id="cfg-pix-cidade" class="field" maxLength={15}
+              value={settings.pix_cidade ?? ""}
+              onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+            />
+          </div>
+
           <button class="btn-primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
             {salvando ? "Salvando..." : "Salvar ajustes"}
           </button>
+
+          <PinPainel />
         </div>
       )}
     </div>
   );
 }
 
-function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
-  const tlp = useThelinkpays();
+/** Criar ou trocar o PIN do dono. Com PIN já criado, pede o PIN atual ou a
+ * senha da conta; depois da troca, as outras sessões abertas saem. */
+function PinPainel() {
+  const [temPin, setTemPin] = useState<boolean | null>(null);
+  const [novo, setNovo] = useState("");
+  const [atual, setAtual] = useState("");
+  const [msg, setMsg] = useState("");
   const [erro, setErro] = useState("");
-  const [ok, setOk] = useState("");
-  const [ocupado, setOcupado] = useState(false);
-  const plano = props.plano;
+  const [enviando, setEnviando] = useState(false);
 
-  async function definir(codigo: "gratis" | "pago") {
-    setOcupado(true);
-    setErro("");
-    setOk("");
+  useEffect(() => {
+    api<{ hasPin: boolean }>("GET", "/api/owner/status").then((d) => setTemPin(d.hasPin)).catch(() => setTemPin(null));
+  }, []);
+
+  async function salvarPin() {
+    setErro(""); setMsg("");
+    if (!/^\d{6,8}$/.test(novo)) { setErro("O PIN novo precisa ter de 6 a 8 números."); return; }
+    setEnviando(true);
     try {
-      await api("POST", "/api/owner/plano", { plano: codigo });
-      setOk(codigo === "pago" ? "Plano pago ativado manualmente." : "Voltou para o grátis.");
-      props.onPlano?.();
+      // O campo aceita o PIN atual ou a senha da conta: o servidor confere os dois.
+      const comprovante = temPin ? { pin_atual: atual, senha: atual } : {};
+      const d = await api<{ token: string; tenant: string }>("PUT", "/api/owner/pin", { pin: novo, ...comprovante });
+      setToken(d.token, d.tenant);
+      setTemPin(true); setNovo(""); setAtual("");
+      setMsg("PIN salvo. As outras sessões abertas precisam entrar de novo.");
     } catch (e) {
       setErro(textoErro(e));
     } finally {
-      setOcupado(false);
+      setEnviando(false);
     }
   }
+
+  return (
+    <div style={{ marginTop: 32 }}>
+      <h2 style={{ fontSize: 18, margin: "0 0 12px" }}>PIN do consultório</h2>
+      <p style={{ margin: "0 0 8px", color: "#57534C", fontSize: 13 }}>
+        {temPin ? "Para trocar, informe o PIN atual ou a senha da conta." : "Crie um PIN de 6 a 8 números para entrar rápido no painel."}
+      </p>
+      {temPin && (
+        <div style={{ marginBottom: 12 }}>
+          <label class="label" htmlFor="cfg-pin-atual">PIN atual ou senha da conta</label>
+          <input id="cfg-pin-atual" class="field" type="password" autoComplete="current-password" value={atual}
+            onInput={(e) => setAtual((e.target as HTMLInputElement).value)} />
+        </div>
+      )}
+      <label class="label" htmlFor="cfg-pin-novo">PIN novo</label>
+      <input id="cfg-pin-novo" class="field" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={novo}
+        onInput={(e) => setNovo((e.target as HTMLInputElement).value.replace(/\D/g, ""))} />
+      {erro && <p role="alert" style={{ color: "#B3261E", fontSize: 14, margin: "8px 0 0" }}>{erro}</p>}
+      {msg && <p style={{ color: "#12663D", fontSize: 14, margin: "8px 0 0" }}>{msg}</p>}
+      <button class="btn-secondary" style={{ marginTop: 12 }} disabled={enviando} onClick={salvarPin}>
+        {enviando ? "Salvando..." : temPin ? "Trocar PIN" : "Criar PIN"}
+      </button>
+    </div>
+  );
+}
+
+function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
+  const tlp = useThelinkpays();
+  const plano = props.plano;
 
   return (
     <div class="card" style={{ marginBottom: 20, background: "#E3F1EA", border: "none" }}>
@@ -231,18 +300,12 @@ function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
 <p style={{ margin: "6px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
         O grátis inclui você e uma pessoa na recepção. Pacientes e o histórico nunca entram nessa conta.
       </p>
-      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
-      {ok && <p style={{ color: "#0D4F2F", fontWeight: 700 }}>{ok}</p>}
       <AssinarThelinkpays estado={tlp} />
-      {!tlp?.ligado && (<>
-      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-        {plano.plano === "gratis" ? (
-          <button class="btn-primary" disabled={ocupado} onClick={() => definir("pago")}>Ativar plano pago</button>
-        ) : (
-          <button class="btn-secondary" disabled={ocupado} onClick={() => definir("gratis")}>Voltar ao grátis</button>
-        )}
-      </div>
-      </>)}
+      {!tlp?.ligado && plano.plano === "gratis" && (
+        <p style={{ margin: "12px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
+          Para ativar o plano pago, fale com o suporte do facin.
+        </p>
+      )}
     </div>
   );
 }

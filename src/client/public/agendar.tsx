@@ -380,8 +380,10 @@ export function Agendar() {
               style={{ width: 20, height: 20, marginTop: 2, accentColor: "#12663D" }}
             />
             <span style={{ fontSize: 14, color: "#4A4640" }}>
-              Li e aceito o termo de consentimento: participo das consultas por minha conta e
-              informo ao profissional qualquer limitação de saúde antes de começar.
+              Autorizo o consultório a usar meus dados, inclusive os de saúde (tipo de consulta e
+              observações), para marcar e realizar o atendimento e me enviar lembretes, conforme a{" "}
+              <a href="/privacidade" target="_blank" rel="noopener" style={{ color: "#12663D" }}>política de privacidade</a>.
+              Posso pedir cópia ou exclusão dos meus dados ao consultório a qualquer momento.
             </span>
           </label>
 

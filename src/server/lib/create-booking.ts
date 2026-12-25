@@ -1,20 +1,26 @@
 /**
  * Criação de agendamento — a regra de negócio central do consultório.
  *
- * Valida: nome, telefone com DDD, aula, profissional, data e hora, termo de
- * responsabilidade aceito. Resolve o paciente pelo telefone (cria quando não
- * existe). Verifica capacidade da consulta: turma cheia -> lista de espera.
- * O valor é o preço da consulta. Sinal via
- * Pix conforme as configurações (sem FACIN_PIX_CHAVE, o agendamento segue
- * com sinal_status=isento).
+ * Valida: nome, telefone com DDD, aula, profissional, data e hora e, na
+ * agenda pública, o termo de consentimento marcado PELO PACIENTE. Resolve o
+ * paciente pelo telefone (cria quando não existe). Verifica capacidade da
+ * consulta: turma cheia -> lista de espera. O valor é o preço da consulta.
+ * Sinal via Pix conforme as configurações, na chave Pix do próprio
+ * consultório (sem chave, o agendamento segue com sinal_status=isento).
+ * FACIN_PIX_* do Worker só vale para o tenant piloto.
+ *
+ * Consentimento (LGPD art. 11): o aceite fica gravado com data/hora e a
+ * versão do termo no agendamento, e no paciente só quando ele nasceu deste
+ * agendamento (um anônimo com o telefone de outra pessoa não consente por
+ * ela). Agendamento feito pelo painel NUNCA grava o aceite: o consultório
+ * não consente pelo paciente.
  */
 import { get, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidTimeBR, isValidPhoneBR, minutesToTime } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
-import { getSettings, horarioDoDia, isFolga, type Settings } from "./settings.ts";
-import { vagasOcupadas } from "./bookings.ts";
+import { getSettings, horarioDoDia, isFolga, pixDaLoja, nomeDaLoja, type Settings } from "./settings.ts";
 import { calcularSinal } from "./retencao.ts";
-import { buildPixPayload } from "./pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 
 export interface CreateBookingInput {
   tenant: string;
@@ -26,13 +32,22 @@ export interface CreateBookingInput {
   data: string;
   hora: string;
   observacoes?: string;
+  /** O paciente marcou o termo agora (agenda pública). O painel passa false. */
   termoAceito: boolean;
   origem?: string;
+  /** Chamado depois de toda a validação e antes de gravar qualquer coisa
+   * (a agenda pública conta o limite aqui). Texto = bloqueado (429). */
+  antesDeGravar?: () => Promise<string | null>;
 }
+
+/** Versão do termo de consentimento mostrado na agenda pública. */
+export const TERMO_VERSAO = "2026-12";
 
 export interface CreateBookingResult {
   ok: boolean;
   error?: string;
+  /** `antesDeGravar` barrou (limite): a rota responde 429. */
+  bloqueado?: boolean;
   bookingId?: number;
   identifier?: string;
   pacienteId?: number;
@@ -74,7 +89,10 @@ export async function createBooking(
   const telefone = digitsOnly(input.telefone ?? "");
   if (nome.length < 2) return { ok: false, error: "Informe o nome completo." };
   if (!isValidPhoneBR(telefone)) return { ok: false, error: "Informe o telefone com DDD." };
-  if (!input.termoAceito) return { ok: false, error: "É preciso aceitar o termo de consentimento." };
+  const doPainel = input.origem === "painel";
+  if (!doPainel && !input.termoAceito) return { ok: false, error: "É preciso aceitar o termo de consentimento." };
+  // O consentimento é do paciente: o painel nunca grava aceite por ele.
+  const aceitou = !doPainel && input.termoAceito === true;
   if (!Number.isInteger(input.aulaId) || input.aulaId <= 0) return { ok: false, error: "Escolha o tipo de consulta." };
   if (!Number.isInteger(input.profissionalId) || input.profissionalId <= 0) return { ok: false, error: "Escolha o profissional." };
   if (!isValidDateBR(input.data)) return { ok: false, error: "Data inválida." };
@@ -115,47 +133,70 @@ export async function createBooking(
     return { ok: false, error: `Agende com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` };
   }
 
+  if (input.antesDeGravar) {
+    const bloqueio = await input.antesDeGravar();
+    if (bloqueio) return { ok: false, error: bloqueio, bloqueado: true };
+  }
+
   let paciente = await get<{ id: number; name: string }>(
     "SELECT id, name FROM pacientes WHERE tenant_id = ? AND phone = ?",
     [tenant, telefone],
   );
+  const pacienteNovo = !paciente;
   if (!paciente) {
     const res = await run(
       "INSERT INTO pacientes (tenant_id, name, email, phone) VALUES (?, ?, ?, ?)",
       [tenant, nome, (input.email ?? "").trim(), telefone],
     );
     paciente = { id: Number(res.lastInsertRowid), name: nome };
-  } else if (paciente.name !== nome) {
+  } else if (paciente.name !== nome && doPainel) {
+    // Só o dono corrige o nome de um paciente já cadastrado. Pela agenda
+    // pública, quem digita o telefone de outra pessoa não troca o nome dela.
     await run("UPDATE pacientes SET name = ? WHERE id = ? AND tenant_id = ?", [nome, paciente.id, tenant]);
   }
+  // No cadastro do paciente, o aceite só entra quando é ele quem acabou de
+  // ser criado por este agendamento. Quem digita o telefone de um paciente
+  // já cadastrado não consente em nome dele: o aceite fica só no agendamento.
+  if (aceitou && pacienteNovo) {
+    await run(
+      "UPDATE pacientes SET consentimento_em = datetime('now'), consentimento_versao = ? WHERE id = ? AND tenant_id = ?",
+      [TERMO_VERSAO, paciente.id, tenant],
+    );
+  }
 
-  const ocupadas = await vagasOcupadas(tenant, aula.id, profissional.id, input.data, input.hora);
-  const listaEspera = ocupadas >= aula.capacidade;
 
   const total = aula.price;
 
   const sinalValor = total > 0 ? calcularSinal(settings.sinal_tipo, settings.sinal_valor, total) : 0;
-  const pixChave = typeof env.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE : "";
-  const pixNome = typeof env.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME : "";
-  const pixCidade = typeof env.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE : "";
+  const pix = sinalValor > 0 ? pixDaLoja(settings, tenant, env, nomeDaLoja(tenant, settings, env)) : null;
   let sinalPix = "";
   let pixPayload = "";
-  if (sinalValor > 0 && pixChave && pixNome && pixCidade) {
-    pixPayload = buildPixPayload({ chave: pixChave, nome: pixNome, cidade: pixCidade, valor: sinalValor });
+  if (pix) {
+    pixPayload = buildPixPayload({ chave: pix.chave, nome: pix.nome, cidade: pix.cidade, valor: sinalValor });
     sinalPix = pixPayload;
   }
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";
 
   const identifier = await nextBookingIdentifier();
-  const status = listaEspera ? "lista_espera" : "agendado";
-  const res = await run(
-    `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, total, sinal_valor, sinal_status, sinal_pix)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-    [tenant, identifier, paciente.id, aula.id, profissional.id, input.data, input.hora, fimHora, status,
-     input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(), total,
+  // Vaga ou lista de espera decidida na própria instrução que grava: dois
+  // pedidos ao mesmo tempo para a última vaga não entram os dois como
+  // "agendado" (antes, contar e gravar eram dois passos).
+  const gravado = await get<{ id: number; status: string }>(
+    `INSERT INTO agendamentos (tenant_id, identifier, paciente_id, tipo_id, profissional_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, termo_aceito_em, termo_versao, total, sinal_valor, sinal_status, sinal_pix)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+       CASE WHEN (SELECT COUNT(*) FROM agendamentos WHERE tenant_id = ? AND tipo_id = ? AND profissional_id = ? AND scheduled_date = ? AND start_time = ?
+                  AND status IN ('agendado', 'confirmado', 'concluido')) >= ? THEN 'lista_espera' ELSE 'agendado' END,
+       ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE '' END, ?, ?, ?, ?, ?)
+     RETURNING id, status`,
+    [tenant, identifier, paciente.id, aula.id, profissional.id, input.data, input.hora, fimHora,
+     tenant, aula.id, profissional.id, input.data, input.hora, aula.capacidade,
+     input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(),
+     aceitou ? 1 : 0, aceitou ? 1 : 0, aceitou ? TERMO_VERSAO : "", total,
      sinalValor, sinalStatus, sinalPix],
   );
-  const bookingId = Number(res.lastInsertRowid);
+  if (!gravado) return { ok: false, error: "Não consegui gravar o agendamento — tente de novo." };
+  const bookingId = Number(gravado.id);
+  const listaEspera = gravado.status === "lista_espera";
   return {
     ok: true,
     bookingId,

@@ -2,21 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono, agendamentoNoBanco } from "./test-helpers.ts";
 
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req };
+  return { req, db };
 }
 
 test("mensagens: criar mensagem gera envios para todos os pacientes, com {nome} renderizado", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const empty = await req("/api/mensagens");
   assert.equal(empty.body.mensagens.length, 0);
   const created = await req("/api/mensagens", {
@@ -44,7 +45,7 @@ test("mensagens: criar mensagem gera envios para todos os pacientes, com {nome} 
 });
 
 test("mensagens: validação — título e texto obrigatórios", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const noTitle = await req("/api/mensagens", { method: "POST", body: JSON.stringify({ mensagem: "Oi" }) });
   assert.equal(noTitle.res.status, 400);
   const noText = await req("/api/mensagens", { method: "POST", body: JSON.stringify({ titulo: "Oi" }) });

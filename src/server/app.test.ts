@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono, agendamentoNoBanco } from "./test-helpers.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -22,15 +23,15 @@ function nextSunday(): string {
 }
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never, ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { app, env, req };
+  return { app, env, req, db };
 }
 
 const BOOKING = (over: Record<string, unknown> = {}) => JSON.stringify({
@@ -40,7 +41,7 @@ const BOOKING = (over: Record<string, unknown> = {}) => JSON.stringify({
 });
 
 test("API: seed do piloto carrega consultas e profissionais", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const { res, body } = await req("/api/public/tipos");
   assert.equal(res.status, 200);
   assert.equal(body.tipos.length, 5);
@@ -57,23 +58,28 @@ test("API: seed do piloto carrega consultas e profissionais", async () => {
 });
 
 test("API: agendamento público cria AGD-N com termo e código", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const { res, body } = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
   assert.equal(res.status, 201);
-  assert.equal(body.identifier, "AGD-1");
+  // Número sequencial + final aleatório: o código público não é adivinhável.
+  assert.match(body.identifier, /^AGD-1-[A-HJ-NP-Z2-9]{6}$/);
   assert.equal(body.booking.status, "agendado");
   assert.equal(body.total, 150);
   assert.equal(body.booking.start_time, "08:00");
   assert.equal(body.booking.end_time, "08:30");
   assert.equal(body.sinal_valor, 0);
   assert.equal(body.pix_payload, "");
-  const meus = await req("/api/public/meus-agendamentos?telefone=(81) 99999-8888");
+  const meus = await req(`/api/public/meus-agendamentos?telefone=(81) 99999-8888&codigo=${body.identifier}`);
   assert.equal(meus.body.agendamentos.length, 1);
-  assert.equal(meus.body.agendamentos[0].identifier, "AGD-1");
+  assert.equal(meus.body.agendamentos[0].identifier, body.identifier);
+  // Só o número (o formato antigo, sequencial) é recusado: fale com o consultório.
+  const soNumero = await req("/api/public/meus-agendamentos?telefone=(81) 99999-8888&codigo=AGD-1");
+  assert.equal(soNumero.res.status, 400);
+  assert.ok(String(soNumero.body.error).includes("fale com o consultório"));
 });
 
 test("API: agendamento rejeita telefone sem DDD, termo não aceito e domingo fechado", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const noDdd = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ telefone: "99999-8888" }) });
   assert.equal(noDdd.res.status, 400);
   const noTermo = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ termo_aceito: false }) });
@@ -86,7 +92,7 @@ test("API: agendamento rejeita telefone sem DDD, termo não aceito e domingo fec
 });
 
 test("API: disponibilidade lista horários com vagas; domingo vem vazio", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   // Segunda a sexta abre 07:00. Sábado começa às 08:00, então o dia útil
   // seguinte a uma sexta não serve para este teste.
   const date = (() => {
@@ -107,7 +113,7 @@ test("API: disponibilidade lista horários com vagas; domingo vem vazio", async 
 });
 
 test("API: capacidade 1 — 2ª reserva no mesmo horário cai na lista de espera; cancelar promove", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const date = nextWorkday();
   const payload = (i: number) => JSON.stringify({
     nome: `Paciente ${i}`, telefone: `(81) 99999-00${String(i).padStart(2, "0")}`,
@@ -119,20 +125,20 @@ test("API: capacidade 1 — 2ª reserva no mesmo horário cai na lista de espera
   const segunda = await req("/api/public/agendamentos", { method: "POST", body: payload(2) });
   assert.equal(segunda.res.status, 201);
   assert.equal(segunda.body.lista_espera, true);
-  assert.equal(segunda.body.identifier, "AGD-2");
-  const cancel = await req("/api/public/agendamentos/AGD-1/cancelar", {
+  assert.match(segunda.body.identifier, /^AGD-2-/);
+  const cancel = await req(`/api/public/agendamentos/${primeira.body.identifier}/cancelar`, {
     method: "POST", body: JSON.stringify({ telefone: "(81) 99999-0001" }),
   });
   assert.equal(cancel.res.status, 200);
   const lista = await req(`/api/owner/agendamentos?data=${date}`);
-  const promovida = lista.body.agendamentos.find((b: any) => b.identifier === "AGD-2");
+  const promovida = lista.body.agendamentos.find((b: any) => b.identifier === segunda.body.identifier);
   assert.equal(promovida.status, "agendado");
-  const cancelada = lista.body.agendamentos.find((b: any) => b.identifier === "AGD-1");
+  const cancelada = lista.body.agendamentos.find((b: any) => b.identifier === primeira.body.identifier);
   assert.equal(cancelada.status, "cancelado");
 });
 
 test("API: filtro por tenant_id isola os dados", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
   assert.equal(created.res.status, 201);
   const mine = await req("/api/owner/agendamentos");
@@ -149,9 +155,9 @@ test("API: filtro por tenant_id isola os dados", async () => {
 });
 
 test("API: transições de status e conclusão com comissão travada", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING() });
-  const id = created.body.booking.id as number;
+  const id = (await agendamentoNoBanco(db, created.body.identifier)).id;
   const skip = await req(`/api/owner/agendamentos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "concluido", forma_pagamento: "pix" }) });
   assert.equal(skip.res.status, 400);
   const confirm = await req(`/api/owner/agendamentos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
@@ -169,10 +175,10 @@ test("API: transições de status e conclusão com comissão travada", async () 
 });
 
 test("API: caixa do dia soma consultas concluídas por forma de pagamento", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", { method: "POST", body: BOOKING({ data: date }) });
-  const id = created.body.booking.id as number;
+  const id = (await agendamentoNoBanco(db, created.body.identifier)).id;
   await req(`/api/owner/agendamentos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
   const before = await req(`/api/owner/caixa?data=${date}`);
   assert.equal(before.body.total, 0);
@@ -188,7 +194,7 @@ test("API: caixa do dia soma consultas concluídas por forma de pagamento", asyn
 });
 
 test("API: privacidade e health respondem", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const { res, body } = await req("/api/health");
   assert.equal(res.status, 200);
   assert.equal(body.app, "facin-consultorio");
@@ -196,26 +202,16 @@ test("API: privacidade e health respondem", async () => {
   assert.equal(priv.res.status, 200);
 });
 
-test("guarda: com AUD placeholder, /api/owner/* segue em modo piloto aberto", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS",
-  });
-  const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
-  const pub = await req("/api/public/tipos");
-  assert.equal(pub.res.status, 200);
-});
-
-test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públicas seguem 200", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-  });
-  const resumo = await req("/api/owner/resumo");
+test("guarda: sem token, /api/owner/* é 401 mesmo sem PIN; rotas públicas seguem 200", async () => {
+  const { req } = setup();
+  const resumo = await req("/api/owner/resumo", undefined, { authorization: "" });
   assert.equal(resumo.res.status, 401);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, { authorization: "" });
   assert.equal(caixa.res.status, 401);
+  const pacientes = await req("/api/owner/pacientes", undefined, { authorization: "" });
+  assert.equal(pacientes.res.status, 401);
+  const settings = await req("/api/settings", undefined, { authorization: "" });
+  assert.equal(settings.res.status, 401);
   const pub = await req("/api/public/tipos");
   assert.equal(pub.res.status, 200);
   assert.equal(pub.body.tipos.length, 5);
@@ -223,7 +219,7 @@ test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públic
   assert.equal(health.res.status, 200);
 });
 
-test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
+test("guarda: com o token do dono, as rotas do dono respondem 200", async () => {
   const { req } = setup();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 200);

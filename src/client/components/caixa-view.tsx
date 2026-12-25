@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, textoErro } from "../api";
 import { formatBRL, hojeISO, textoPagamento } from "../lib/apresentacao";
+import { celulaCsv } from "../../shared/format";
 import type { Modulo } from "../modulos";
 import type { PlanoVista } from "./plano-types";
 import { DateInput, formatDateInput, parseDateInput } from "./date-input";
@@ -146,8 +147,10 @@ function Periodo(props: { plano: PlanoVista | null; onVerPlano: () => void }) {
 
   function exportar() {
     const cabecalho = "data,codigo,paciente,profissional,pagamento,valor";
+    // celulaCsv: aspas em toda célula e nada de fórmula (o nome do paciente
+    // vem da agenda pública, e o dono abre o arquivo no Excel).
     const corpo = linhas.map((l) =>
-      [l.scheduled_date, l.identifier, l.paciente_name, l.profissional_name, l.forma_pagamento, String(l.total)].join(","),
+      [l.scheduled_date, l.identifier, l.paciente_name, l.profissional_name, l.forma_pagamento, String(l.total)].map(celulaCsv).join(","),
     );
     const blob = new Blob([[cabecalho, ...corpo].join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);

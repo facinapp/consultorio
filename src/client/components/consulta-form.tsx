@@ -103,6 +103,9 @@ export function ConsultaForm(props: { onVoltar: () => void; onSalvo: () => void 
             <label class="label" htmlFor="nova-obs">Observações</label>
             <input id="nova-obs" class="field" value={observacoes} onInput={(e) => setObservacoes((e.target as HTMLInputElement).value)} />
           </div>
+          <p style={{ margin: "12px 0 0", color: "#57534C", fontSize: 13 }}>
+            O consentimento é do paciente: a consulta marcada aqui fica sem aceite do termo até ele agendar pela agenda on-line.
+          </p>
           <button class="btn-primary" style={{ marginTop: 20 }} disabled={salvando} onClick={salvar}>
             {salvando ? "Salvando..." : "Marcar consulta"}
           </button>

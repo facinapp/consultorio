@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono, agendamentoNoBanco } from "./test-helpers.ts";
 import { run } from "./db.ts";
 import { mesSaoPaulo, registrarConsultaConcluida, vistaPlano } from "./lib/plg.ts";
 import { PLG } from "./lib/plg-config.ts";
@@ -21,19 +22,22 @@ function nextWorkday(): string {
   return isoOf(d);
 }
 
+const SUPORTE = "segredo-do-suporte-com-24-caracteres";
+const suporte = { authorization: `Bearer ${SUPORTE}` };
+
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, FACIN_TENANT_ID: "default" };
+  const env = { DB: db as never, FACIN_TENANT_ID: "default", FACIN_SUPORTE_TOKEN: SUPORTE };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
-      headers: { "content-type": "application/json", ...(headers ?? {}) },
+      headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) },
     }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req };
+  return { req, db };
 }
 
 const auth = (token: string, tenant?: string) => ({
@@ -55,7 +59,9 @@ async function concluir(req: Awaited<ReturnType<typeof setup>>["req"], hora: str
     }),
   });
   assert.equal(created.res.status, 201, JSON.stringify(created.body));
-  const id = created.body.booking.id as number;
+  const lista = await req("/api/owner/agendamentos");
+  const id = (lista.body.agendamentos as Array<{ id: number; identifier: string }>)
+    .find((a) => a.identifier === created.body.identifier)!.id;
   const ok = await req(`/api/owner/agendamentos/${id}/status`, {
     method: "PATCH",
     body: JSON.stringify({ status: "confirmado" }),
@@ -75,7 +81,7 @@ test("plg: mês de São Paulo vira no fuso, não em UTC", () => {
 });
 
 test("plg: contador sobe só na conclusão e uma única vez por consulta", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const criado = await req("/api/public/agendamentos", {
     method: "POST",
     body: JSON.stringify({
@@ -106,7 +112,7 @@ test("plg: contador sobe só na conclusão e uma única vez por consulta", async
 });
 
 test("plg: virada de mês zera a contagem", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   await concluir(req, "08:00", "(81) 99999-0201");
   const agora = await req("/api/owner/plano");
   assert.equal(agora.body.consultas_concluidas, 1);
@@ -121,7 +127,7 @@ test("plg: virada de mês zera a contagem", async () => {
 });
 
 test("plg: teto abre carência sem bloquear; depois da carência só a marcação nova para", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   await req("/api/health");
   const mes = mesSaoPaulo(new Date());
   await run(
@@ -142,7 +148,7 @@ test("plg: teto abre carência sem bloquear; depois da carência só a marcaçã
     }),
   });
   assert.equal(durante.res.status, 201, JSON.stringify(durante.body));
-  const idDurante = durante.body.booking.id as number;
+  const idDurante = (await agendamentoNoBanco(db, durante.body.identifier)).id;
 
   await run(
     "UPDATE tenant_plano SET carencia_ate = '2000-01-01T00:00:00.000Z' WHERE tenant_id = 'default'",
@@ -186,7 +192,7 @@ test("plg: teto abre carência sem bloquear; depois da carência só a marcaçã
 });
 
 test("plg: plano pago não bloqueia e tira a marca", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   await req("/api/health");
   const mes = mesSaoPaulo(new Date());
   await run(
@@ -207,11 +213,17 @@ test("plg: plano pago não bloqueia e tira a marca", async () => {
   });
   assert.equal(bloqueado.res.status, 403);
 
-  const ativou = await req("/api/owner/plano", {
+  // O dono não ativa o pago sozinho: só o thelinkpays ou o suporte.
+  const peloDono = await req("/api/owner/plano", {
     method: "POST",
     body: JSON.stringify({ plano: "pago", profissionais_extras: 1 }),
   });
-  assert.equal(ativou.res.status, 200);
+  assert.equal(peloDono.res.status, 403);
+  const ativou = await req("/api/suporte/plano/default", {
+    method: "PUT",
+    body: JSON.stringify({ plano: "pago", profissionais_extras: 1 }),
+  }, suporte);
+  assert.equal(ativou.res.status, 200, JSON.stringify(ativou.body));
   assert.equal(ativou.body.plano, "pago");
   assert.equal(ativou.body.ilimitado, true);
   assert.equal(ativou.body.mostrar_marca, false);
@@ -239,7 +251,7 @@ test("plg: plano pago não bloqueia e tira a marca", async () => {
 });
 
 test("plg: tenant A não enxerga nem altera o uso do tenant B, e a marca some só no pago", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   await req("/api/health");
   const a = await req("/api/auth/cadastro", {
     method: "POST",
@@ -269,10 +281,11 @@ test("plg: tenant A não enxerga nem altera o uso do tenant B, e a marca some s�
   assert.equal(lojaA.body.mostrar_marca, true);
   assert.equal(lojaA.body.marca, "Consulta marcada pelo facin.app");
 
-  await req("/api/owner/plano", {
-    method: "POST",
+  const pagoB = await req(`/api/suporte/plano/${tenantB}`, {
+    method: "PUT",
     body: JSON.stringify({ plano: "pago" }),
-  }, auth(tokenB, tenantB));
+  }, suporte);
+  assert.equal(pagoB.res.status, 200);
   const lojaB = await req(`/api/public/loja?tenant=${tenantB}`);
   assert.equal(lojaB.body.mostrar_marca, false);
   const lojaADepois = await req(`/api/public/loja?tenant=${tenantA}`);

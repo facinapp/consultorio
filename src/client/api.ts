@@ -111,6 +111,8 @@ export interface Paciente {
   email: string;
   phone: string;
   nao_receber_whatsapp?: number;
+  /** Quando o próprio paciente aceitou o termo (UTC). Vazio = sem consentimento. */
+  consentimento_em?: string;
 }
 
 export interface Agendamento {
