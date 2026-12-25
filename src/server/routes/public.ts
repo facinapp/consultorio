@@ -8,7 +8,9 @@
  * Dado clínico (observações), telefone, nome e valores do paciente NUNCA
  * saem por aqui. Quem sabe o telefone E o código do agendamento vê só data,
  * hora, tipo de consulta, profissional e status (`agendamentoPublico`); só o
- * telefone não abre nada. As buscas têm limite de tentativas por IP.
+ * telefone não abre nada. As buscas têm limite por IP e por telefone, o
+ * agendamento tem limite por IP e consultório, e um consultório que não
+ * existe responde 404 em todas as rotas daqui.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -18,7 +20,8 @@ import { createBooking, cancelBooking } from "../lib/create-booking.ts";
 import { getBookingByIdentifier, vagasOcupadas, promoverListaEspera, type BookingRow } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR, isValidDateBR, isValidTimeBR, minutesToTime } from "../../shared/format.ts";
-import { LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa, mensagemBloqueio } from "../core/limite.ts";
+import { LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
+import { DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { ensureSeeded } from "../seed.ts";
 import { podeMarcarConsulta, vistaPlano } from "../lib/plg.ts";
 
@@ -40,15 +43,33 @@ export function agendamentoPublico(b: BookingRow | null) {
   };
 }
 
-/** Limite por IP das rotas que procuram agendamento pelo telefone: sem ele,
- * dá para varrer telefones (DDD + 9 dígitos) e descobrir quem é paciente. */
-async function limiteBuscaTelefone(c: Parameters<typeof ipDoPedido>[0]): Promise<string | null> {
-  const chave = `telefone:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chave]);
-  if (espera > 0) return mensagemBloqueio(espera);
-  await registrarTentativa(chave, LIMITE_IP);
-  return null;
+/**
+ * Limite das rotas que procuram, cancelam ou remarcam por código e
+ * telefone: por IP e pelo telefone no consultório (10 em 15 min, cada
+ * bloqueio seguido dobra). O telefone conta também para quem troca de IP
+ * tentando adivinhar o código de uma pessoa conhecida.
+ */
+async function limiteConsulta(c: Parameters<typeof ipDoPedido>[0], tenant: string, telefone: string): Promise<string | null> {
+  const espera = await tentar([
+    [`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA],
+    [`consulta:${tenant}:${telefone}`, LIMITE_CONSULTA],
+  ]);
+  return espera > 0 ? mensagemBloqueio(espera) : null;
 }
+
+/**
+ * Rotas públicas de um consultório que não existe (sem linha em `tenants`
+ * e que não é o piloto) respondem 404 antes de ler plano, uso ou criar
+ * qualquer linha: ninguém "reserva" dados num endereço sem dono.
+ */
+publicRoutes.use("/api/public/*", async (c, next) => {
+  const tenant = tenantId(c);
+  if (tenant !== DEFAULT_TENANT) {
+    const existe = await get<{ n: number }>("SELECT 1 as n FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+    if (!existe) return c.json({ error: "Consultório não encontrado." }, 404);
+  }
+  await next();
+});
 
 function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
@@ -159,6 +180,10 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
     termo_aceito?: boolean;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  // Por IP e consultório: 10 agendamentos por hora. Sem teto global por
+  // consultório, que deixaria qualquer um de fora travar a agenda dele.
+  const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const marcaNova = await podeMarcarConsulta(tenant);
   if (!marcaNova.ok) {
     return c.json({ error: "Este consultório não está abrindo horário novo agora. Se você já tem consulta marcada, ela continua valendo." }, 403);
@@ -231,7 +256,7 @@ publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
   const codigo = String(c.req.query("codigo") ?? "").trim().toUpperCase();
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   if (!codigo) return c.json({ error: "Informe o código do agendamento." }, 400);
-  const bloqueio = await limiteBuscaTelefone(c);
+  const bloqueio = await limiteConsulta(c, tenant, telefone);
   if (bloqueio) return c.json({ error: bloqueio }, 429);
   const booking = await getBookingByIdentifier(tenant, codigo);
   if (!booking || booking.paciente_phone !== telefone) return c.json({ agendamentos: [] });
@@ -245,12 +270,10 @@ publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  const chaveIp = `codigo:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const bloqueio = await limiteConsulta(c, tenant, telefone);
+  if (bloqueio) return c.json({ error: bloqueio }, 429);
   const booking = await getBookingByIdentifier(tenant, identifier);
   if (!booking || booking.paciente_phone !== telefone) {
-    await registrarTentativa(chaveIp, LIMITE_IP);
     return c.json({ error: "Agendamento não encontrado." }, 404);
   }
   if (booking.status === "concluido" || booking.status === "cancelado") {
@@ -271,12 +294,10 @@ publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   if (!isValidDateBR(String(body?.data ?? ""))) return c.json({ error: "Data inválida." }, 400);
-  const chaveIp = `codigo:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const bloqueio = await limiteConsulta(c, tenant, telefone);
+  if (bloqueio) return c.json({ error: bloqueio }, 429);
   const booking = await getBookingByIdentifier(tenant, identifier);
   if (!booking || booking.paciente_phone !== telefone) {
-    await registrarTentativa(chaveIp, LIMITE_IP);
     return c.json({ error: "Agendamento não encontrado." }, 404);
   }
   if (booking.status === "concluido" || booking.status === "cancelado") {

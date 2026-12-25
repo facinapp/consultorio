@@ -12,8 +12,9 @@
  *   - POST /api/auth/slug: troca o endereço do tenant uma vez só, antes do
  *     plano pago, movendo TODAS as tabelas do tenant.
  *
- * Limites (core/limite.ts): login com 5 erros por e-mail ou 20 por IP em
- * 15 min bloqueia; cadastro (e-mail ou Google) no máximo 5 por IP por hora.
+ * Limites (core/limite.ts, `tentar`, contados antes de conferir): login com
+ * 5 tentativas por e-mail ou 20 por IP em 15 min bloqueia, e cada bloqueio
+ * seguido dobra; cadastro (e-mail ou Google) no máximo 5 por IP por hora.
  *
  * O token é um JWT HMAC com o segredo do tenant (`owner_auth.jwt_secret`),
  * criado junto com a conta. O login por conta nunca depende do PIN. Não há
@@ -26,8 +27,8 @@ import { tenantId, slugifyTenant, isValidTenantSlug, DEFAULT_TENANT } from "../l
 import { signOwnerToken, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import { verificarIdTokenGoogle } from "../core/google.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, segundosBloqueado,
-  registrarTentativa, limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, tentar,
+  limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { requireOwner } from "../lib/auth.ts";
 import { vistaPlano } from "../lib/plg.ts";
@@ -156,9 +157,6 @@ async function criarConsultorio(
 }
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
-  const chaveIp = `comecar:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; nome_consultorio?: string;
   } | null;
@@ -168,6 +166,11 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
   if (nomeConsultorio.length < 2) return c.json({ error: "Informe o nome do consultório." }, 400);
+  // Conta ANTES de olhar o e-mail: o 409 "já tem conta" também gasta
+  // tentativa, senão dá para listar e-mails de donos sem limite.
+  const chaveIp = `comecar:${ipDoPedido(c)}`;
+  const espera = await tentar([[chaveIp, LIMITE_CADASTRO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const dupe = await get<{ email: string }>(
     "SELECT email FROM tenant_contas WHERE email = ?", [email],
   ).catch(() => null);
@@ -181,7 +184,6 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   }
   const senhaHash = await hashPin(senha);
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [senhaHash, email]);
-  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   const token = await issueToken(tenant);
   return c.json({ ok: true, token, tenant }, 201);
 });
@@ -191,18 +193,18 @@ authRoutes.post("/api/auth/login", async (c) => {
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
   if (!EMAIL_RE.test(email) || !senha) return c.json({ error: "E-mail ou senha inválidos." }, 400);
-  const chaves = [`senha:${email}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  // Conta a tentativa ANTES de conferir (numa instrução só): uma rajada de
+  // pedidos em paralelo não passa do limite.
+  const chaveConta = `senha:${email}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const conta = await get<{ tenant_id: string; senha_hash: string }>(
     "SELECT tenant_id, senha_hash FROM tenant_contas WHERE email = ?", [email],
   ).catch(() => null);
   if (!conta || !conta.senha_hash || !(await verifyPin(senha, conta.senha_hash))) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
     return c.json({ error: "E-mail ou senha incorretos." }, 401);
   }
-  await limparTentativas(chaves[0]);
+  await limparTentativas(chaveConta);
   if (hashLegado(conta.senha_hash)) {
     await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [await hashPin(senha), email]);
   }
@@ -230,8 +232,7 @@ authRoutes.post("/api/auth/google", async (c) => {
     return c.json({ ok: true, token, tenant: conta.tenant_id });
   }
   // Primeira entrada pelo Google cria o consultório: conta como cadastro.
-  const chaveIp = `comecar:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const nomeConsultorio = String(body?.nome_consultorio ?? claims.nome ?? "").trim() || "Meu consultório";
   let tenant: string;
@@ -241,7 +242,6 @@ authRoutes.post("/api/auth/google", async (c) => {
     if (err instanceof EnderecoEmUso) return c.json({ error: "Não consegui criar a conta com este nome — tente outro nome." }, 409);
     throw err;
   }
-  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   const token = await issueToken(tenant);
   return c.json({ ok: true, token, tenant, created: true }, 201);
 });

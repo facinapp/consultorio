@@ -613,3 +613,54 @@ test("migração: consultório antigo com acesso ganha a linha em tenants (o pil
   const linhas = sqlite.prepare("SELECT tenant_id FROM tenants WHERE tenant_id IN ('clinica-legada', 'default')").all() as Array<{ tenant_id: string }>;
   assert.deepEqual(linhas.map((l) => l.tenant_id), ["clinica-legada"]);
 });
+
+test("limite: 30 PINs errados em paralelo, no máximo 5 conferidos; o bloqueio seguinte dobra", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarConsultorio(req, "Consultório Rajada");
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "7531" }, loja.auth)).status, 200);
+  const rajada = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    req("POST", "/api/owner/login", { pin: String(1000 + i) }, { "x-facin-tenant": loja.tenant, "cf-connecting-ip": `192.0.2.${i}` })));
+  const conferidos = rajada.filter((r) => r.status !== 429).length;
+  assert.ok(conferidos <= 5, `${conferidos} PINs foram conferidos na rajada`);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "7531" }, { "x-facin-tenant": loja.tenant })).status, 429);
+  const linha = sqlite.prepare("SELECT bloqueado_ate FROM tentativas_login WHERE chave = ?").get(`pin:${loja.tenant}`) as { bloqueado_ate: number };
+  assert.ok(linha.bloqueado_ate > Date.now() + 10 * 60 * 1000);
+});
+
+test("público: 10 agendamentos por hora por IP; consultório que não existe é 404 sem criar nada", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarConsultorio(req, "Consultório Agenda Cheia");
+  const { tipo, profissional } = await primeiros(req, loja.tenant);
+  const horas = ["08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "13:00", "13:30", "14:00", "14:30"];
+  const status: number[] = [];
+  for (const [i, hora] of horas.entries()) {
+    const r = await req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, {
+      nome: `Robô ${i}`, telefone: `(81) 93333-00${String(i).padStart(2, "0")}`, tipo_id: tipo, profissional_id: profissional,
+      data: proximoDiaUtil(), hora, termo_aceito: true,
+    }, { "cf-connecting-ip": "203.0.113.200" });
+    status.push(r.status);
+  }
+  assert.equal(status.filter((s) => s === 201).length, 10, status.join(","));
+  assert.equal(status[10], 429);
+  // Outro IP segue agendando: não há teto global que trave o consultório.
+  const outro = await req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, {
+    nome: "Paciente Real", telefone: "(81) 93333-9999", tipo_id: tipo, profissional_id: profissional,
+    data: proximoDiaUtil(), hora: "15:00", termo_aceito: true,
+  }, { "cf-connecting-ip": "203.0.113.201" });
+  assert.equal(outro.status, 201, JSON.stringify(outro.body));
+
+  for (const [metodo, rota] of [
+    ["GET", "/api/public/loja"], ["GET", "/api/public/tipos"], ["POST", "/api/public/agendamentos"],
+    ["GET", "/api/public/meus-agendamentos?telefone=81999990000&codigo=AGD-1"],
+  ] as const) {
+    const sep = rota.includes("?") ? "&" : "?";
+    const r = await req(metodo, `${rota}${sep}tenant=ninguem-aqui`, metodo === "POST" ? {
+      nome: "X", telefone: "(81) 99999-0000", tipo_id: 1, profissional_id: 1, data: proximoDiaUtil(), hora: "08:00", termo_aceito: true,
+    } : undefined);
+    assert.equal(r.status, 404, `${rota}: ${r.status}`);
+  }
+  for (const tabela of TABELAS_DO_TENANT) {
+    const n = sqlite.prepare(`SELECT COUNT(*) as n FROM ${tabela} WHERE tenant_id = 'ninguem-aqui'`).get() as { n: number };
+    assert.equal(n.n, 0, `${tabela} ganhou linha de um consultório que não existe`);
+  }
+});
