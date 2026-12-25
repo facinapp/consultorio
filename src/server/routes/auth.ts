@@ -7,7 +7,8 @@
  *   - POST /api/auth/login: e-mail + senha -> token + tenant.
  *   - POST /api/auth/google: id_token do Google (GIS), conferido no Google
  *     (core/google.ts: assinatura, aud, iss, exp, e-mail verificado) ->
- *     conta por google_sub ou e-mail, cria o tenant quando é a primeira vez.
+ *     conta pelo google_sub; e-mail já cadastrado com senha e sem Google
+ *     responde 409 (entre com a senha); senão cria o consultório.
  *     Sem GOOGLE_CLIENT_ID, 503.
  *   - POST /api/auth/slug: troca o endereço do tenant uma vez só, antes do
  *     plano pago, movendo TODAS as tabelas do tenant.
@@ -32,6 +33,7 @@ import {
 } from "../core/limite.ts";
 import { requireOwner } from "../lib/auth.ts";
 import { vistaPlano } from "../lib/plg.ts";
+import { thelinkpaysLigado, sincronizarPlano, planoThelinkpays } from "../lib/thelinkpays.ts";
 import { seedTenant } from "../seed.ts";
 import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 
@@ -222,14 +224,22 @@ authRoutes.post("/api/auth/google", async (c) => {
   } | null;
   const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
-  const conta = await get<{ tenant_id: string; email: string }>(
-    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? OR email = ?", [claims.sub, claims.email],
+  // Entra só pela conta já ligada a ESTE google_sub. O e-mail sozinho não
+  // liga nada: o cadastro por e-mail não confirma o e-mail, então alguém
+  // pode ter criado antes uma conta com o e-mail da vítima e uma senha dele;
+  // ligar o Google a ela poria a vítima dentro do consultório do atacante.
+  const conta = await get<{ tenant_id: string }>(
+    "SELECT tenant_id FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   ).catch(() => null);
   if (conta) {
-    // Liga o Google à conta só na primeira vez: nunca troca um google_sub já gravado.
-    await run("UPDATE tenant_contas SET google_sub = ? WHERE email = ? AND google_sub = ''", [claims.sub, conta.email]);
     const token = await issueToken(conta.tenant_id);
     return c.json({ ok: true, token, tenant: conta.tenant_id });
+  }
+  const mesmoEmail = await get<{ tenant_id: string }>(
+    "SELECT tenant_id FROM tenant_contas WHERE email = ?", [claims.email],
+  ).catch(() => null);
+  if (mesmoEmail) {
+    return c.json({ error: "Este e-mail já tem conta com senha — entre com e-mail e senha." }, 409);
   }
   // Primeira entrada pelo Google cria o consultório: conta como cadastro.
   const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
@@ -265,6 +275,15 @@ authRoutes.post("/api/auth/slug", async (c) => {
   ).catch(() => null);
   if (!atual || atual.slug_trocado_em) {
     return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
+  }
+  // A conta no thelinkpays é o tenant_id. Quem pagou e ainda não voltou ao
+  // painel tem o plano local ainda grátis: confere lá antes, senão o
+  // endereço antigo (com a assinatura) ficaria livre para outro cadastro.
+  if (thelinkpaysLigado()) {
+    await sincronizarPlano(tenant, true);
+    if (!(await planoThelinkpays(tenant))) {
+      return c.json({ error: "Não consegui conferir o plano agora — tente de novo em alguns minutos." }, 503);
+    }
   }
   if ((await vistaPlano(tenant)).plano === "pago") {
     return c.json({ error: "Com o plano pago ativo, a troca de endereço é feita pelo suporte." }, 403);

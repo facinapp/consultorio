@@ -37,8 +37,8 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
 
 /* ---------- PIN do dono ---------- */
 
-// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-// instalação nova. Um consultório cadastrado só cria o PIN já logado na conta.
+// Sem token, o setup não cria PIN (nem o do piloto): um consultório cria o
+// PIN já logado na conta, e o piloto recebe o acesso pelo suporte.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
@@ -52,11 +52,7 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
     return c.json({ error: "PIN já criado para este consultório — entre com o PIN." }, 409);
   }
   const result = await setupOwnerPin(c, tenant, pin);
-  if (!result.ok) {
-    if (result.status === 409) return c.json({ error: "Entre com a conta do consultório para criar o PIN." }, 401);
-    return c.json({ error: result.error }, result.status ?? 400);
-  }
-  return c.json({ ok: true });
+  return c.json({ error: result.error }, result.status ?? 401);
 });
 
 ownerRoutes.post("/api/owner/login", async (c) => {

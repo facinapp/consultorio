@@ -120,3 +120,15 @@ export function isValidPlacaBR(value: string): boolean {
 export function normalizePlacaBR(value: string): string {
   return (value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
 }
+
+/**
+ * Uma célula de CSV segura para abrir no Excel/Planilhas: entre aspas,
+ * aspas internas dobradas e, quando começa com `=`, `+`, `-`, `@`, tab ou
+ * CR, um `'` na frente para a planilha não executar como fórmula. O nome
+ * do paciente vem da agenda pública, então qualquer um escreve nele.
+ */
+export function celulaCsv(valor: unknown): string {
+  let texto = String(valor ?? "");
+  if (/^[=+\-@\t\r]/.test(texto)) texto = `'${texto}`;
+  return `"${texto.replace(/"/g, '""')}"`;
+}

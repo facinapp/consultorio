@@ -86,11 +86,13 @@ test("owner-strict: sem token = 401; token de outro tenant = 401", async () => {
 });
 
 test("owner-strict: sessão por PIN do piloto = 200", async () => {
-  const { req, db } = setup();
-  const setupPin = await req("/api/owner/setup", {
-    method: "POST",
+  const SUPORTE = "token-do-suporte-com-mais-de-24-caracteres";
+  const { req, db } = setup({ FACIN_SUPORTE_TOKEN: SUPORTE });
+  // O PIN do piloto é criado pelo suporte (sem token, o setup não cria).
+  const setupPin = await req("/api/suporte/acesso/default", {
+    method: "PUT",
     body: JSON.stringify({ pin: "4321" }),
-  });
+  }, { authorization: `Bearer ${SUPORTE}` });
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
   const login = await req("/api/owner/login", {
     method: "POST",

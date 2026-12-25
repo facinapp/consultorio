@@ -104,9 +104,9 @@ test("setup: PIN de outro consultório dá 404; consultório cadastrado sem toke
   assert.equal(row.pin_hash, "", "o PIN do consultório foi gravado sem login");
   const login = await req("POST", "/api/owner/login", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
   assert.equal(login.status, 401);
-  // Com a instalação já tendo acesso, o `default` também não cria PIN sem token.
+  // O `default` também não cria PIN sem token (nem numa instalação nova).
   const piloto = await req("POST", "/api/owner/setup", { pin: "1234" });
-  assert.equal(piloto.status, 404);
+  assert.equal(piloto.status, 401);
   // Logado na conta, o dono cria o PIN dele (uma vez).
   const doDono = await req("POST", "/api/owner/setup", { pin: "8642" }, vitima.auth);
   assert.equal(doDono.status, 200, JSON.stringify(doDono.body));
@@ -139,8 +139,8 @@ test("guarda: sem token é 401 mesmo sem PIN; token de outro consultório també
 });
 
 test("limite: 5 PINs errados bloqueiam o 6º, até o certo; senha e cadastro também", async () => {
-  const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: SUPORTE });
+  assert.equal((await req("PUT", "/api/suporte/acesso/default", { pin: "2468" }, { authorization: `Bearer ${SUPORTE}` })).status, 200);
   for (let i = 0; i < 5; i++) {
     const r = await req("POST", "/api/owner/login", { pin: "1111" }, { "cf-connecting-ip": "203.0.113.9" });
     assert.equal(r.status, 401);
@@ -686,4 +686,75 @@ test("consentimento: agendar com o telefone de um paciente já cadastrado não c
   // O aceite de quem marcou fica no agendamento dele.
   const ag = sqlite.prepare("SELECT termo_aceito FROM agendamentos WHERE identifier = ? AND tenant_id = ?").get(anonimo.body.identifier, loja.tenant) as { termo_aceito: number };
   assert.equal(ag.termo_aceito, 1);
+});
+
+test("google: e-mail cadastrado antes com senha não é ligado nem aberto pelo Google (409)", async (t) => {
+  const original = globalThis.fetch;
+  const CLIENTE = "cliente.apps.googleusercontent.com";
+  let conta = { sub: "google-da-vitima", email: "vitima@consultorio.com" };
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: CLIENTE, iss: "https://accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), sub: conta.sub, email: conta.email, name: "Vítima",
+  }), { status: 200 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: CLIENTE });
+  // O atacante cadastra antes o e-mail da vítima com uma senha dele.
+  const atacante = await req("POST", "/api/auth/cadastro", {
+    email: "vitima@consultorio.com", senha: "senha-do-atacante", nome_consultorio: "Consultório Armadilha",
+  });
+  assert.equal(atacante.status, 201);
+  const entrada = await req("POST", "/api/auth/google", { id_token: "token-valido" });
+  assert.equal(entrada.status, 409, JSON.stringify(entrada.body));
+  assert.equal(entrada.body.token, undefined);
+  const linha = sqlite.prepare("SELECT google_sub FROM tenant_contas WHERE email = 'vitima@consultorio.com'").get() as { google_sub: string };
+  assert.equal(linha.google_sub, "", "o Google foi ligado a uma conta de e-mail não confirmado");
+
+  // Conta criada pelo Google entra de novo pelo mesmo google_sub.
+  conta = { sub: "google-novo", email: "novo@consultorio.com" };
+  const criada = await req("POST", "/api/auth/google", { id_token: "token-valido", nome_consultorio: "Consultório Google" });
+  assert.equal(criada.status, 201, JSON.stringify(criada.body));
+  const deNovo = await req("POST", "/api/auth/google", { id_token: "token-valido" });
+  assert.equal(deNovo.status, 200);
+  assert.equal(deNovo.body.tenant, criada.body.tenant);
+});
+
+test("piloto: numa instalação nova o primeiro visitante não cria o PIN; o suporte cria e derruba tokens antigos", async () => {
+  const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: SUPORTE });
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM owner_auth").get() as { n: number }).n, 0);
+  const anonimo = await req("POST", "/api/owner/setup", { pin: "9999" });
+  assert.equal(anonimo.status, 401);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM owner_auth").get() as { n: number }).n, 0);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "9999" })).status, 401);
+
+  // Só com o segredo do suporte; um dono logado não usa a rota.
+  const loja = await criarConsultorio(req, "Consultório Trancado");
+  assert.equal((await req("PUT", "/api/suporte/acesso/default", { pin: "2468" }, loja.auth)).status, 401);
+  assert.equal((await req("PUT", "/api/suporte/acesso/ninguem-aqui", { pin: "2468" }, { authorization: `Bearer ${SUPORTE}` })).status, 404);
+  assert.equal((await req("PUT", "/api/suporte/acesso/default", { pin: "2468" }, { authorization: `Bearer ${SUPORTE}` })).status, 200);
+  const login = await req("POST", "/api/owner/login", { pin: "2468" });
+  assert.equal(login.status, 200);
+  assert.equal((await req("GET", "/api/owner/pacientes", undefined, { authorization: `Bearer ${login.body.token}` })).status, 200);
+
+  // Trocar o PIN pelo suporte derruba o token emitido antes.
+  assert.equal((await req("PUT", `/api/suporte/acesso/${loja.tenant}`, { pin: "1357" }, { authorization: `Bearer ${SUPORTE}` })).status, 200);
+  assert.equal((await req("GET", "/api/owner/pacientes", undefined, loja.auth)).status, 401, "o token antigo continuou valendo");
+  const novo = await req("POST", "/api/owner/login", { pin: "1357" }, { "x-facin-tenant": loja.tenant });
+  assert.equal(novo.status, 200);
+  assert.equal((await req("GET", "/api/owner/pacientes", undefined, { authorization: `Bearer ${novo.body.token}`, "x-facin-tenant": loja.tenant })).status, 200);
+});
+
+test("endereço: com o thelinkpays ligado, quem já pagou lá não troca o endereço", async (t) => {
+  const original = globalThis.fetch;
+  let plano = "paid";
+  globalThis.fetch = (async () => new Response(JSON.stringify({ plan: plano, account: "x" }), { status: 200 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ THELINKPAYS_SECRET: "tlp_sk_teste_123", THELINKPAYS_URL: "https://thelinkpays.test" });
+  const loja = await criarConsultorio(req, "Consultório Pagou Lá");
+  // O plano local ainda diz grátis: o dono pagou e não voltou ao painel.
+  const troca = await req("POST", "/api/auth/slug", { slug: "fugiu-do-pago" }, loja.auth);
+  assert.equal(troca.status, 403, JSON.stringify(troca.body));
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM tenants WHERE tenant_id = 'fugiu-do-pago'").get() as { n: number }).n, 0);
+  plano = "free";
+  const outra = await criarConsultorio(req, "Consultório Grátis Lá");
+  assert.equal((await req("POST", "/api/auth/slug", { slug: "gratis-novo" }, outra.auth)).status, 200);
 });

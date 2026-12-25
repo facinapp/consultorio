@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  digitsOnly, formatPhoneBR, isValidPhoneBR, formatDateBR, parseDateBR,
+  celulaCsv, digitsOnly, formatPhoneBR, isValidPhoneBR, formatDateBR, parseDateBR,
   formatISODateBR, formatTimeBR, isValidTimeBR, formatBRL, isValidDateBR,
   minutesToTime,
 } from "./format.ts";
@@ -41,4 +41,11 @@ test("format: dinheiro em R$", () => {
   assert.equal(formatBRL(45), "R$ 45,00");
   assert.equal(formatBRL(13.5), "R$ 13,50");
   assert.equal(formatBRL(0), "R$ 0,00");
+});
+
+test("format: célula de CSV neutraliza fórmula e aspas", () => {
+  assert.equal(celulaCsv('=HYPERLINK("http://x","clique")'), `"'=HYPERLINK(""http://x"",""clique"")"`);
+  for (const inicio of ["+", "-", "@", "\t", "\r"]) assert.ok(celulaCsv(`${inicio}cmd`).startsWith(`"'`), inicio);
+  assert.equal(celulaCsv("Maria, da Silva"), '"Maria, da Silva"');
+  assert.equal(celulaCsv(150), '"150"');
 });

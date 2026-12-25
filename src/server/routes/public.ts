@@ -344,7 +344,9 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
   const settings = await getSettings(tenant);
   return c.json({
     tenant,
-    google: true,
+    // Só oferece o Google quando o Worker tem o GOOGLE_CLIENT_ID.
+    google: typeof (c.env as Record<string, unknown> | undefined)?.GOOGLE_CLIENT_ID === "string"
+      && Boolean((c.env as Record<string, unknown>).GOOGLE_CLIENT_ID),
     emailSenha: true,
     pin: true,
     shopName: nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),

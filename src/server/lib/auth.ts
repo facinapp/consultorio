@@ -54,41 +54,42 @@ export async function ownerHasPin(_c: unknown, tenant: string): Promise<boolean>
 }
 
 /**
- * Primeiro PIN do tenant piloto (`default`), só numa instalação nova, quando
- * ainda não existe nenhuma linha em `owner_auth`. Consultórios de verdade
- * nascem no cadastro já com a linha criada, então nunca passam por aqui, e
- * ninguém "reserva" ou toma um consultório criando um PIN para ele.
- */
-export async function podeCriarPrimeiroPin(tenant: string): Promise<boolean> {
-  if (tenant !== DEFAULT_TENANT) return false;
-  const any = await get<{ count: number }>("SELECT COUNT(*) as count FROM owner_auth").catch(() => null);
-  return (any?.count ?? 0) === 0;
-}
-
-/**
- * Cria o PIN do dono do piloto. `status` 404 quando o tenant não pode criar
- * PIN por aqui, 409 quando já existe acesso, 400 quando o PIN é inválido.
- * Nunca sobrescreve uma linha existente de `owner_auth`.
+ * Sem token, ninguém cria PIN: nem o piloto `default`. Antes, numa
+ * instalação sem nenhuma linha em `owner_auth`, o primeiro visitante criava
+ * o PIN do piloto e lia os pacientes dele; e, com outra conta já criada, o
+ * dono do piloto ficava trancado para sempre. O acesso do piloto (e de
+ * quem ficou sem entrar) é criado pelo suporte (`definirAcessoPeloSuporte`).
+ * `status` 404 quando o consultório não existe, 401 quando existe.
  */
 export async function setupOwnerPin(
   _c: unknown,
   tenant: string,
+  _pin: string,
+): Promise<{ ok: boolean; status?: 401 | 404; error?: string }> {
+  if (tenant !== DEFAULT_TENANT) {
+    const existe = await get<{ n: number }>("SELECT 1 as n FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+    if (!existe) {
+      return { ok: false, status: 404, error: "Consultório não encontrado. Para criar o seu, faça o cadastro com e-mail e senha." };
+    }
+  }
+  return { ok: false, status: 401, error: "Entre com a conta do consultório para criar o PIN. Sem conta, fale com o suporte." };
+}
+
+/**
+ * O suporte cria ou troca o PIN de um consultório (o piloto, ou quem ficou
+ * sem entrar). Troca também o `jwt_secret`: todo token emitido antes para
+ * este consultório deixa de valer.
+ */
+export async function definirAcessoPeloSuporte(
+  tenant: string,
   pin: string,
-): Promise<{ ok: boolean; status?: 400 | 404 | 409; error?: string }> {
-  if (await getOwnerAuth(tenant)) {
-    return { ok: false, status: 409, error: "O acesso deste consultório já está criado — entre com o PIN ou com a conta." };
-  }
-  if (!(await podeCriarPrimeiroPin(tenant))) {
-    return { ok: false, status: 404, error: "Consultório não encontrado. Para criar o seu, faça o cadastro com e-mail e senha." };
-  }
+): Promise<{ ok: boolean; status?: 400; error?: string }> {
   if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
-  const res = await run(
-    "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)",
+  await run(
+    `INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)
+     ON CONFLICT(tenant_id) DO UPDATE SET pin_hash = excluded.pin_hash, jwt_secret = excluded.jwt_secret, updated_at = datetime('now')`,
     [tenant, await hashPin(pin), generateJwtSecret()],
   );
-  if (!res.changes) {
-    return { ok: false, status: 409, error: "O acesso deste consultório já está criado — entre com o PIN ou com a conta." };
-  }
   return { ok: true };
 }
 

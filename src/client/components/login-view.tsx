@@ -12,7 +12,6 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
   const [recuperar, setRecuperar] = useState(false);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
-  const [criarPin, setCriarPin] = useState(false);
   const [negocio, setNegocio] = useState("Consultório");
 
   useEffect(() => {
@@ -25,15 +24,14 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
     setErro("");
     setCarregando(true);
     try {
-      if (criarPin) await api("POST", "/api/owner/setup", { pin });
       const d = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(d.token, d.tenant);
       props.onLogin(d.tenant);
     } catch (e) {
       const msg = (e as Error).message;
       if (msg.includes("Nenhum PIN criado")) {
-        setCriarPin(true);
-        setErro("Crie o PIN de acesso (4 a 8 dígitos). Só a primeira vez.");
+        // O PIN não se cria por aqui sem login: entre pela conta (ou peça ao suporte).
+        setErro("Este consultório ainda não tem PIN. Entre com a conta do consultório; sem conta, fale com o suporte.");
       } else {
         setErro(msg);
       }
@@ -146,7 +144,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
 
       {modo === "pin" && (
         <div>
-          <label class="label" htmlFor="pin">{criarPin ? "Crie o PIN de acesso" : "PIN de acesso"}</label>
+          <label class="label" htmlFor="pin">PIN de acesso</label>
           <input
             id="pin"
             class="field"
@@ -167,7 +165,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
             <button type="button" class="btn-secondary" onClick={() => setPin((p) => p.slice(0, -1))}>Apagar</button>
           </div>
           <button class="btn-primary" style={{ marginTop: 16 }} disabled={carregando || pin.length < 4} onClick={entrarPin}>
-            {carregando ? "Entrando..." : criarPin ? "Criar PIN e entrar" : "Entrar com PIN"}
+            {carregando ? "Entrando..." : "Entrar com PIN"}
           </button>
         </div>
       )}

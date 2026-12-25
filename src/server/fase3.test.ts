@@ -191,7 +191,8 @@ test("fase3: vitrine /p/<slug> é pública e isolada por tenant", async () => {
   assert.equal(loja.body.tenant, tenant);
   const aulas = await req(`/api/public/tipos?tenant=${tenant}`);
   assert.equal(aulas.body.tipos.length, 5);
+  // Sem GOOGLE_CLIENT_ID no Worker, a tela não oferece o Google (ele daria 503).
   const authCfg = await req("/api/public/auth-config");
-  assert.equal(authCfg.body.google, true);
+  assert.equal(authCfg.body.google, false);
   assert.equal(authCfg.body.pin, true);
 });

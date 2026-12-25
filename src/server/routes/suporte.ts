@@ -9,11 +9,15 @@
  * do Worker, `wrangler secret put FACIN_SUPORTE_TOKEN`). Sem o segredo
  * configurado, a rota não existe (404). O login do consultório nunca abre
  * esta rota, então nenhum consultório ativa o próprio plano nem lê o de outro.
+ *
+ * Também é o suporte quem cria o PIN do piloto `default` e destranca um
+ * consultório sem acesso (PUT /api/suporte/acesso/:tenant).
  */
 import { Hono, type Context, type Next } from "hono";
 import { get } from "../db.ts";
 import { DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { definirPlanoManual, vistaPlano } from "../lib/plg.ts";
+import { definirAcessoPeloSuporte } from "../lib/auth.ts";
 
 export const suporteRoutes = new Hono();
 
@@ -68,4 +72,19 @@ suporteRoutes.put("/api/suporte/plano/:tenant", async (c) => {
   });
   if (!result.ok) return c.json({ error: result.error }, 400);
   return c.json({ ok: true, ...result.vista });
+});
+
+/**
+ * Cria ou troca o PIN do dono (o piloto `default`, ou um consultório que
+ * ficou sem entrar). Derruba todo token antigo do consultório.
+ */
+suporteRoutes.put("/api/suporte/acesso/:tenant", async (c) => {
+  const tenant = c.req.param("tenant");
+  if (!TENANT_RE.test(tenant) || !(await tenantExiste(tenant))) {
+    return c.json({ error: "Consultório não encontrado." }, 404);
+  }
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await definirAcessoPeloSuporte(tenant, String(body?.pin ?? ""));
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+  return c.json({ ok: true, tenant });
 });
