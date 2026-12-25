@@ -1,6 +1,6 @@
 /** Ajustes do consultório: nome, horários, lembretes, sinal e Pix. */
 import { useEffect, useState } from "preact/hooks";
-import { api, textoErro } from "../api";
+import { api, setToken, textoErro } from "../api";
 import { DIAS } from "../lib/apresentacao";
 import type { PlanoVista } from "./plano-types";
 import { ErrorState } from "./ui/error-state";
@@ -210,8 +210,67 @@ export function SettingsView(props: { plano?: PlanoVista | null; onPlano?: () =>
           <button class="btn-primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
             {salvando ? "Salvando..." : "Salvar ajustes"}
           </button>
+
+          <PinPainel />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Criar ou trocar o PIN do dono. Com PIN já criado, pede o PIN atual ou a
+ * senha da conta; depois da troca, as outras sessões abertas saem. */
+function PinPainel() {
+  const [temPin, setTemPin] = useState<boolean | null>(null);
+  const [novo, setNovo] = useState("");
+  const [atual, setAtual] = useState("");
+  const [msg, setMsg] = useState("");
+  const [erro, setErro] = useState("");
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    api<{ hasPin: boolean }>("GET", "/api/owner/status").then((d) => setTemPin(d.hasPin)).catch(() => setTemPin(null));
+  }, []);
+
+  async function salvarPin() {
+    setErro(""); setMsg("");
+    if (!/^\d{6,8}$/.test(novo)) { setErro("O PIN novo precisa ter de 6 a 8 números."); return; }
+    setEnviando(true);
+    try {
+      // O campo aceita o PIN atual ou a senha da conta: o servidor confere os dois.
+      const comprovante = temPin ? { pin_atual: atual, senha: atual } : {};
+      const d = await api<{ token: string; tenant: string }>("PUT", "/api/owner/pin", { pin: novo, ...comprovante });
+      setToken(d.token, d.tenant);
+      setTemPin(true); setNovo(""); setAtual("");
+      setMsg("PIN salvo. As outras sessões abertas precisam entrar de novo.");
+    } catch (e) {
+      setErro(textoErro(e));
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 32 }}>
+      <h2 style={{ fontSize: 18, margin: "0 0 12px" }}>PIN do consultório</h2>
+      <p style={{ margin: "0 0 8px", color: "#57534C", fontSize: 13 }}>
+        {temPin ? "Para trocar, informe o PIN atual ou a senha da conta." : "Crie um PIN de 6 a 8 números para entrar rápido no painel."}
+      </p>
+      {temPin && (
+        <div style={{ marginBottom: 12 }}>
+          <label class="label" htmlFor="cfg-pin-atual">PIN atual ou senha da conta</label>
+          <input id="cfg-pin-atual" class="field" type="password" autoComplete="current-password" value={atual}
+            onInput={(e) => setAtual((e.target as HTMLInputElement).value)} />
+        </div>
+      )}
+      <label class="label" htmlFor="cfg-pin-novo">PIN novo</label>
+      <input id="cfg-pin-novo" class="field" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={novo}
+        onInput={(e) => setNovo((e.target as HTMLInputElement).value.replace(/\D/g, ""))} />
+      {erro && <p role="alert" style={{ color: "#B3261E", fontSize: 14, margin: "8px 0 0" }}>{erro}</p>}
+      {msg && <p style={{ color: "#12663D", fontSize: 14, margin: "8px 0 0" }}>{msg}</p>}
+      <button class="btn-secondary" style={{ marginTop: 12 }} disabled={enviando} onClick={salvarPin}>
+        {enviando ? "Salvando..." : temPin ? "Trocar PIN" : "Criar PIN"}
+      </button>
     </div>
   );
 }

@@ -128,7 +128,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
               <p style={{ margin: 0, fontWeight: 700 }}>Como entrar sem a senha</p>
               <p style={{ margin: "8px 0 0", color: "#4A4640", fontSize: 15, lineHeight: 1.5 }}>
                 Use a aba PIN. O PIN do consultório abre o painel mesmo quando você não lembra a senha.
-                Se o PIN ainda não existe, crie um de 4 a 8 dígitos nessa aba. A senha da conta continua sendo a do cadastro.
+                Se o PIN ainda não existe, entre pela conta e crie um de 6 a 8 dígitos em Ajustes. A senha da conta continua sendo a do cadastro.
               </p>
             </div>
           )}
