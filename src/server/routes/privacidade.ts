@@ -1,5 +1,8 @@
 // Política de Privacidade pública do facin.app — GET /privacidade.
 //
+// Diz quem é quem na LGPD: o consultório é o controlador, o facin.app é o
+// operador, e o titular (paciente) tem um contato para os pedidos dele.
+//
 // 100% pública por construção: vive fora de /api/*, e o guarda do dono em
 // index.ts só cobre /api/*. Servida pelo Worker (HTML no corpo da
 // resposta, sem JS do SPA) — por isso o wrangler.toml inclui
@@ -45,22 +48,35 @@ export const PRIVACIDADE_HTML = `<!doctype html>
   <h1>Política de Privacidade</h1>
   <p>consultorio.facin.app é o agendamento do consultório: consultas, pacientes e lembretes, no celular.</p>
 
-  <h2>Dados que coletamos</h2>
+  <h2>Quem é o responsável pelos seus dados</h2>
+  <p>O <strong>consultório</strong> onde você agenda é o <strong>controlador</strong> dos seus dados pessoais (LGPD, art. 5º, VI): é ele quem decide para que os dados servem e quem atende você.</p>
+  <p>O <strong>facin.app</strong> é o <strong>operador</strong> (LGPD, art. 5º, VII): guarda e processa os dados em nome do consultório, só para o agendamento funcionar, e não usa os dados para outra finalidade.</p>
+
+  <h2>Dados que tratamos</h2>
   <ul>
-    <li><strong>Do paciente</strong>, que agenda uma consulta: nome, telefone, e-mail (se informado), agendamentos e tipo de consulta escolhido.</li>
+    <li><strong>Do paciente</strong>, que agenda uma consulta: nome, telefone, e-mail (se informado), agendamentos, tipo de consulta e profissional escolhidos e as observações que você ou o consultório anotarem. Observações e o tipo de consulta podem revelar dado de saúde, que a LGPD trata como <strong>dado pessoal sensível</strong> (art. 5º, II, e art. 11).</li>
     <li><strong>Do dono do consultório:</strong> quando ele entra com a conta Google, nome e e-mail da conta Google; quando cria a conta com e-mail e senha, o e-mail informado.</li>
   </ul>
 
-  <h2>Para que usamos os dados</h2>
-  <p>Usamos os dados para o agendamento, a lista do dia, o histórico de consultas e os lembretes enviados pelo dono no WhatsApp.</p>
+  <h2>Para que usamos os dados e com qual base legal</h2>
+  <p>Usamos os dados para o agendamento, a lista do dia, o histórico de consultas e os lembretes enviados pelo consultório no WhatsApp. Na agenda on-line, o tratamento do dado de saúde se apoia no seu <strong>consentimento</strong> (art. 11, I): a caixa de aceite vem desmarcada, e o sistema grava a data, a hora e a versão do termo quando você marca. O consultório também trata dados para a tutela da saúde, em procedimento feito por profissional de saúde (art. 11, II, f).</p>
 
-  <h2>Compartilhamento</h2>
-  <p>Não vendemos os seus dados nem os compartilhamos com terceiros. Só o necessário para o agendamento funcionar, a hospedagem na Cloudflare e o login via Google.</p>
+  <h2>Com quem os dados são compartilhados</h2>
+  <p>Não vendemos dados e não usamos dado de paciente para propaganda. Para o serviço funcionar, os dados passam por:</p>
+  <ul>
+    <li><strong>Cloudflare</strong>, que hospeda o sistema e o banco de dados (pode haver transferência internacional, com as garantias contratuais do fornecedor);</li>
+    <li><strong>Google</strong>, só para o login do dono do consultório, quando ele escolhe entrar com o Google;</li>
+    <li><strong>WhatsApp</strong>, quando o consultório abre um lembrete ou confirmação: a mensagem leva seu nome, a consulta e o horário.</li>
+  </ul>
 
-  <h2>Exclusão dos dados</h2>
-  <p>Para pedir a exclusão dos seus dados, fale com o consultório onde você agendou. Apagamos os dados do paciente (nome, telefone e histórico de agendamentos) em até 30 dias.</p>
+  <h2>Seus direitos como titular</h2>
+  <p>Você pode pedir ao consultório, a qualquer momento: confirmação de que tratamos seus dados, acesso e cópia (o consultório exporta tudo num arquivo), correção, eliminação dos dados e de todo o histórico, e revogação do consentimento (LGPD, art. 18). Quem atende o pedido é o consultório, como controlador; o painel permite exportar e apagar os dados de um paciente na hora.</p>
+  <p>Se não conseguir falar com o consultório, escreva para o facin.app no contato abaixo, com o nome do consultório e o telefone usado no agendamento, e nós encaminhamos o pedido ao consultório. Você também pode reclamar à Autoridade Nacional de Proteção de Dados (ANPD).</p>
 
-  <h2>Contato</h2>
+  <h2>Guarda e segurança</h2>
+  <p>Os dados ficam enquanto o consultório usar o serviço ou até ele apagar o paciente. A consulta pública de agendamentos pelo telefone mostra só data, hora, tipo de consulta, profissional e situação, nunca observações nem dados de outros pacientes.</p>
+
+  <h2>Contato do facin.app (operador)</h2>
   <p><a href="mailto:usefacin@gmail.com">usefacin@gmail.com</a></p>
 
   <p><a class="voltar" href="/">Voltar para o agendamento</a></p>

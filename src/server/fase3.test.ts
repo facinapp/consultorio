@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono, agendamentoNoBanco, ativarPlanoPago } from "./test-helpers.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -14,15 +15,15 @@ function nextWorkday(): string {
 }
 
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req };
+  return { req, db, sqlite };
 }
 
 async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: string, senha: string, nomeEstudio: string) {
@@ -37,7 +38,7 @@ async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: str
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 
 test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-mail e senha", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const { token, tenant } = await loginAs(req, "dona@santaclara.com", "senha123", "Clínica Santa Clara");
   assert.equal(tenant, "clinica-santa-clara");
   const aulas = await req(`/api/public/tipos?tenant=${tenant}`, undefined, auth(token));
@@ -64,7 +65,7 @@ test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-m
 });
 
 test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const { token, tenant } = await loginAs(req, "dona@santaclara.com", "senha123", "Clínica Santa Clara");
   const aulasTenant = await req(`/api/public/tipos?tenant=${tenant}`);
   const aulaId = (aulasTenant.body.tipos.find((a: any) => a.name === "Consulta Geral") as any).id as number;
@@ -84,7 +85,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
   }, { ...auth(token), "x-facin-tenant": tenant });
   assert.equal(slug.res.status, 200);
   assert.equal(slug.body.tenant, "santa-clara");
-  const meus = await req("/api/public/meus-agendamentos?telefone=(81) 99999-1111&tenant=santa-clara");
+  const meus = await req("/api/public/meus-agendamentos?telefone=(81) 99999-1111&codigo=AGD-1&tenant=santa-clara");
   assert.equal(meus.body.agendamentos.length, 1);
   assert.equal(meus.body.agendamentos[0].identifier, "AGD-1");
   // O token antigo vale para o tenant antigo; depois da troca, é preciso
@@ -108,7 +109,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
 });
 
 test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é gerada", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   await req("/api/settings", {
     method: "PUT",
     body: JSON.stringify({ sinal_tipo: "fixo", sinal_valor: 10 }),
@@ -123,7 +124,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   });
   assert.equal(booked.res.status, 201);
   assert.equal(booked.body.sinal_valor, 10);
-  assert.equal(booked.body.booking.sinal_status, "isento");
+  assert.equal((await agendamentoNoBanco(db, booked.body.identifier)).sinal_status, "isento");
   assert.equal(booked.body.pix_payload, "");
   // 1 confirmação + 2 lembretes (janelas padrão 1440 e 120 min).
   const fila = await req("/api/lembretes");
@@ -134,7 +135,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   // Gerar de novo não duplica.
   const gerar = await req("/api/lembretes/gerar", {
     method: "POST",
-    body: JSON.stringify({ agendamento_id: booked.body.booking.id }),
+    body: JSON.stringify({ agendamento_id: (await agendamentoNoBanco(db, booked.body.identifier)).id }),
   });
   assert.equal(gerar.body.total, 3);
   const fila2 = await req("/api/lembretes");
@@ -143,12 +144,12 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   const conf = fila.body.fila.find((f: any) => f.tipo === "confirmacao");
   const enviado = await req(`/api/lembretes/${conf.id}/enviado`, { method: "POST" });
   assert.equal(enviado.res.status, 200);
-  const detalhe = await req(`/api/owner/agendamentos/${booked.body.booking.id}`);
+  const detalhe = await req(`/api/owner/agendamentos/${(await agendamentoNoBanco(db, booked.body.identifier)).id}`);
   assert.equal(detalhe.body.status, "confirmado");
 });
 
 test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", async () => {
-  const { req } = setup();
+  const { req, db, sqlite } = setup();
   const booked = await req("/api/public/agendamentos", {
     method: "POST",
     body: JSON.stringify({
@@ -156,8 +157,8 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
       data: nextWorkday(), hora: "08:00", termo_aceito: true,
     }),
   });
-  const pacienteId = booked.body.booking.paciente_id as number;
-  const bookingId = booked.body.booking.id as number;
+  const pacienteId = (await agendamentoNoBanco(db, booked.body.identifier)).paciente_id;
+  const bookingId = (await agendamentoNoBanco(db, booked.body.identifier)).id;
   // Opt-out antes de gerar a fila: nada é gerado.
   await req(`/api/owner/pacientes/${pacienteId}/opt-out`, {
     method: "POST", body: JSON.stringify({ nao_receber_whatsapp: true }),
@@ -170,7 +171,7 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
   // Conclui via API: confirma e conclui com pagamento.
   await req(`/api/owner/agendamentos/${bookingId}/status`, { method: "PATCH", body: JSON.stringify({ status: "confirmado" }) });
   await req(`/api/owner/agendamentos/${bookingId}/status`, { method: "PATCH", body: JSON.stringify({ status: "concluido", forma_pagamento: "pix" }) });
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
+  ativarPlanoPago(sqlite);
   // Opt-out impede o retorno também.
   const retorno = await req("/api/retencao/retorno");
   assert.equal(retorno.body.lista.length, 0);
@@ -183,7 +184,7 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
 });
 
 test("fase3: vitrine /p/<slug> é pública e isolada por tenant", async () => {
-  const { req } = setup();
+  const { req, db } = setup();
   const { tenant } = await loginAs(req, "dona@santaclara.com", "senha123", "Clínica Santa Clara");
   const loja = await req(`/api/public/loja?tenant=${tenant}`);
   assert.equal(loja.res.status, 200);

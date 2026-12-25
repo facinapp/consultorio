@@ -1,4 +1,4 @@
-/** Ajustes do consultório: nome, horários, lembretes e sinal. */
+/** Ajustes do consultório: nome, horários, lembretes, sinal e Pix. */
 import { useEffect, useState } from "preact/hooks";
 import { api, textoErro } from "../api";
 import { DIAS } from "../lib/apresentacao";
@@ -25,6 +25,9 @@ interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana?: string[];
 }
 
@@ -179,6 +182,31 @@ export function SettingsView(props: { plano?: PlanoVista | null; onPlano?: () =>
             </div>
           )}
 
+          <h2 style={{ fontSize: 18, margin: "24px 0 12px" }}>Pix do consultório</h2>
+          <p style={{ margin: "0 0 8px", color: "#57534C", fontSize: 13 }}>O sinal cai nesta chave. Sem chave, a agenda não mostra Pix.</p>
+          <label class="label" htmlFor="cfg-pix-chave">Chave Pix (CPF/CNPJ só números, celular com +55, e-mail ou chave aleatória)</label>
+          <input
+            id="cfg-pix-chave" class="field" autoComplete="off" maxLength={77}
+            value={settings.pix_chave ?? ""}
+            onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+          />
+          <div style={{ marginTop: 12 }}>
+            <label class="label" htmlFor="cfg-pix-nome">Nome de quem recebe</label>
+            <input
+              id="cfg-pix-nome" class="field" maxLength={25}
+              value={settings.pix_nome ?? ""}
+              onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+            />
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <label class="label" htmlFor="cfg-pix-cidade">Cidade</label>
+            <input
+              id="cfg-pix-cidade" class="field" maxLength={15}
+              value={settings.pix_cidade ?? ""}
+              onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+            />
+          </div>
+
           <button class="btn-primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
             {salvando ? "Salvando..." : "Salvar ajustes"}
           </button>
@@ -190,25 +218,7 @@ export function SettingsView(props: { plano?: PlanoVista | null; onPlano?: () =>
 
 function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
   const tlp = useThelinkpays();
-  const [erro, setErro] = useState("");
-  const [ok, setOk] = useState("");
-  const [ocupado, setOcupado] = useState(false);
   const plano = props.plano;
-
-  async function definir(codigo: "gratis" | "pago") {
-    setOcupado(true);
-    setErro("");
-    setOk("");
-    try {
-      await api("POST", "/api/owner/plano", { plano: codigo });
-      setOk(codigo === "pago" ? "Plano pago ativado manualmente." : "Voltou para o grátis.");
-      props.onPlano?.();
-    } catch (e) {
-      setErro(textoErro(e));
-    } finally {
-      setOcupado(false);
-    }
-  }
 
   return (
     <div class="card" style={{ marginBottom: 20, background: "#E3F1EA", border: "none" }}>
@@ -231,18 +241,12 @@ function PlanoPainel(props: { plano: PlanoVista; onPlano?: () => void }) {
 <p style={{ margin: "6px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
         O grátis inclui você e uma pessoa na recepção. Pacientes e o histórico nunca entram nessa conta.
       </p>
-      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
-      {ok && <p style={{ color: "#0D4F2F", fontWeight: 700 }}>{ok}</p>}
       <AssinarThelinkpays estado={tlp} />
-      {!tlp?.ligado && (<>
-      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-        {plano.plano === "gratis" ? (
-          <button class="btn-primary" disabled={ocupado} onClick={() => definir("pago")}>Ativar plano pago</button>
-        ) : (
-          <button class="btn-secondary" disabled={ocupado} onClick={() => definir("gratis")}>Voltar ao grátis</button>
-        )}
-      </div>
-      </>)}
+      {!tlp?.ligado && plano.plano === "gratis" && (
+        <p style={{ margin: "12px 0 0", color: "#4A4640", lineHeight: 1.45 }}>
+          Para ativar o plano pago, fale com o suporte do facin.
+        </p>
+      )}
     </div>
   );
 }

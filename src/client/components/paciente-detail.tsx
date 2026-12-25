@@ -52,6 +52,23 @@ export function PacienteDetail(props: { id: number; onVoltar: () => void }) {
     }
   }
 
+  /** LGPD: tudo o que o consultório guarda do paciente, num arquivo JSON. */
+  async function exportar() {
+    setErro("");
+    try {
+      const dados = await api<unknown>("GET", `/api/owner/pacientes/${props.id}/exportar`);
+      const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `paciente-${props.id}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setErro(textoErro(e));
+    }
+  }
+
   async function apagar() {
     try {
       await api("DELETE", `/api/owner/pacientes/${props.id}`);
@@ -93,6 +110,12 @@ export function PacienteDetail(props: { id: number; onVoltar: () => void }) {
             </label>
           </Card>
           <button class="btn-secondary" onClick={() => setEditando(true)}>Editar dados</button>
+          <button class="btn-secondary" style={{ marginTop: 8 }} onClick={exportar}>Exportar dados do paciente (LGPD)</button>
+          <p style={{ margin: "6px 0 0", color: "#57534C", fontSize: 13 }}>
+            {paciente.consentimento_em
+              ? `Consentimento dado pelo paciente em ${formatDateInput(paciente.consentimento_em.slice(0, 10))}.`
+              : "Sem consentimento registrado: o paciente aceita o termo ao agendar pela agenda on-line."}
+          </p>
           <h2 style={{ fontSize: 18, margin: "20px 0 12px" }}>Consultas</h2>
           {consultas.length === 0 ? (
             <EmptyState
@@ -121,10 +144,10 @@ export function PacienteDetail(props: { id: number; onVoltar: () => void }) {
           ) : (
             <Card>
               <p style={{ margin: 0, fontWeight: 650 }}>Apagar {paciente.name}?</p>
-              <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 14 }}>A ficha sai da lista. As consultas antigas permanecem na agenda.</p>
+              <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 14 }}>Apaga a ficha e todo o histórico: consultas, observações, lembretes e mensagens. Não dá para desfazer. Se precisar entregar uma cópia ao paciente, exporte antes.</p>
               <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                 <button class="btn-secondary" onClick={() => setApagando(false)}>Manter</button>
-                <button class="btn-primary" style={{ background: "#8B1D1D" }} onClick={apagar}>Apagar</button>
+                <button class="btn-primary" style={{ background: "#8B1D1D" }} onClick={apagar}>Apagar tudo</button>
               </div>
             </Card>
           )}

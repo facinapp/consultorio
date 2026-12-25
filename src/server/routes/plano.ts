@@ -1,12 +1,12 @@
 /**
- * Plano do consultório: leitura, ativação manual, relatórios e caixa do período.
- * Sem gateway. O preço na resposta é proposta, não cobrança.
+ * Plano do consultório: leitura, relatórios e caixa do período. A ativação
+ * do pago é do thelinkpays ou do suporte, nunca do próprio dono.
  */
 import { Hono } from "hono";
 import { query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { definirPlanoManual, recursoPagoLiberado, vistaPlano } from "../lib/plg.ts";
+import { recursoPagoLiberado, vistaPlano } from "../lib/plg.ts";
 
 export const planoRoutes = new Hono();
 
@@ -16,22 +16,8 @@ planoRoutes.get("/api/owner/plano", async (c) => {
   return c.json(vista);
 });
 
-planoRoutes.post("/api/owner/plano", async (c) => {
-  if (!(await requireOwner(c as never))) return c.json({ error: "Login necessário." }, 401);
-  const body = await c.req.json().catch(() => null) as {
-    plano?: string;
-    profissionais_extras?: number;
-    usuarios_extras?: number;
-  } | null;
-  if (!body?.plano) return c.json({ error: "Informe o plano." }, 400);
-  const result = await definirPlanoManual(tenantId(c), {
-    plano: body.plano,
-    profissionais_extras: body.profissionais_extras,
-    usuarios_extras: body.usuarios_extras,
-  });
-  if (!result.ok) return c.json({ error: result.error }, 400);
-  return c.json({ ok: true, ...result.vista });
-});
+// POST /api/owner/plano não existe mais: o plano pago vem do thelinkpays ou
+// do suporte (routes/suporte.ts). routes/thelinkpays.ts responde 403.
 
 function periodo(c: { req: { query: (name: string) => string | undefined } }): { de: string; ate: string } | null {
   const de = c.req.query("de") ?? "";

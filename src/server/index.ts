@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import { bindDatabase, d1Database, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
-import { resolveTenantId } from "./lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
+import { resolveTenantId, DEFAULT_TENANT } from "./lib/tenancy.ts";
+import { requireOwner, requireOwnerStrict, parseOwnerToken } from "./lib/auth.ts";
 import { publicRoutes } from "./routes/public.ts";
 import { ownerRoutes } from "./routes/owner.ts";
 import { authRoutes } from "./routes/auth.ts";
@@ -15,6 +15,7 @@ import { planoRoutes } from "./routes/plano.ts";
 import { ensurePlgSchema } from "./lib/plg.ts";
 import { configurarThelinkpays } from "./lib/thelinkpays.ts";
 import { thelinkpaysRoutes } from "./routes/thelinkpays.ts";
+import { suporteRoutes } from "./routes/suporte.ts";
 
 export type Env = {
   Bindings: {
@@ -25,10 +26,12 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    FACIN_OWNER_PIN?: string;
-    FACIN_JWT_SECRET?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    /** Client ID do Google (login com Google). Sem ele, as rotas do Google respondem 503. */
+    GOOGLE_CLIENT_ID?: string;
+    /** Segredo do suporte para ativar o plano manualmente (/api/suporte/plano). */
+    FACIN_SUPORTE_TOKEN?: string;
+    THELINKPAYS_URL?: string;
+    THELINKPAYS_SECRET?: string;
   };
   Variables: {
     tenantId: string;
@@ -41,8 +44,6 @@ const ABERTO = [
   "/api/auth/cadastro",
   "/api/auth/google",
   "/api/auth/google/cadastro",
-  "/api/auth/access/token",
-  "/api/auth/access/cadastro",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
@@ -52,7 +53,10 @@ export function createApp(): Hono<Env> {
   const app = new Hono<Env>();
 
   // Liga o banco do pedido (D1 no Worker; adaptador de teste nos testes)
-  // e semeia os dados de exemplo na primeira request.
+  // e semeia os dados de exemplo na primeira request. Se o pedido traz
+  // Bearer da conta e não veio ?tenant=/x-facin-tenant, o tenant do JWT
+  // vira o contexto (o painel depois do cadastro). Quem decide se o token
+  // vale é a guarda, com o segredo DESSE tenant.
   app.use("*", async (c, next) => {
     const raw = c.env.DB as unknown;
     if (raw && typeof (raw as Database).all === "function") {
@@ -60,22 +64,29 @@ export function createApp(): Hono<Env> {
     } else {
       bindDatabase(d1Database(c.env.DB));
     }
-    c.set("tenantId", resolveTenantId(c as never));
+    let tenant = resolveTenantId(c as never);
+    if (tenant === DEFAULT_TENANT) {
+      const auth = c.req.header("authorization") ?? "";
+      const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const claims = token ? parseOwnerToken(token) : null;
+      if (claims?.tenant && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(claims.tenant)) tenant = claims.tenant;
+    }
+    c.set("tenantId", tenant);
     await ensurePlgSchema();
     configurarThelinkpays(c.env as never);
     await ensureSeeded();
     await next();
   });
 
-  // Guarda do dono: TUDO em /api/* exige login do dono, EXCETO a agenda
-  // pública, o status e as entradas de login/cadastro. Credencial válida
-  // é o JWT do Access OU o token da conta/PIN. Com o Access configurado,
-  // sem credencial é 401 (nunca modo aberto). Sem Access e sem PIN, o
-  // piloto histórico segue aberto. A landing, a /agendar, a /p/<slug> e
-  // a /privacidade NUNCA passam por aqui.
+  // Guarda do dono: TUDO em /api/* exige o token do dono do tenant do
+  // pedido, EXCETO a agenda pública, o status e as entradas de
+  // login/cadastro (e o suporte, que tem segredo próprio). Não há modo
+  // aberto: sem token válido, 401, mesmo sem PIN criado. A landing, a
+  // /agendar, a /p/<slug> e a /privacidade NUNCA passam por aqui.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
-    if (path.startsWith("/api/public/") || ABERTO.includes(path)) {
+    // /api/suporte/* tem guarda própria (segredo do suporte) em routes/suporte.ts.
+    if (path.startsWith("/api/public/") || path.startsWith("/api/suporte/") || ABERTO.includes(path)) {
       await next();
       return;
     }
@@ -93,6 +104,7 @@ export function createApp(): Hono<Env> {
   app.get("/api/health", (c) => c.json({ ok: true, app: "facin-consultorio" }));
   registerPrivacidadeRoute(app as never);
   app.route("/", thelinkpaysRoutes as never);
+  app.route("/", suporteRoutes);
   app.route("/", publicRoutes);
   app.route("/", ownerRoutes);
   app.route("/", authRoutes);

@@ -70,9 +70,9 @@ const BOOKING_SELECT = `
   SELECT b.*, c.name as paciente_name, c.phone as paciente_phone,
          s.name as tipo_name, st.name as profissional_name
   FROM agendamentos b
-  LEFT JOIN pacientes c ON c.id = b.paciente_id
-  LEFT JOIN tipos_consulta s ON s.id = b.tipo_id
-  LEFT JOIN profissionais st ON st.id = b.profissional_id
+  LEFT JOIN pacientes c ON c.id = b.paciente_id AND c.tenant_id = b.tenant_id
+  LEFT JOIN tipos_consulta s ON s.id = b.tipo_id AND s.tenant_id = b.tenant_id
+  LEFT JOIN profissionais st ON st.id = b.profissional_id AND st.tenant_id = b.tenant_id
 `;
 
 export async function getBooking(tenant: string, id: number): Promise<BookingRow | null> {
@@ -119,7 +119,7 @@ export interface CaixaRow {
 export async function caixaDoDia(tenant: string, dateISO: string): Promise<CaixaRow> {
   const concluidos = await query<{ total: number; forma_pagamento: string; profissional_id: number; profissional_name: string; comissao_valor: number }>(
     `SELECT b.total, b.forma_pagamento, b.profissional_id, COALESCE(st.name, '') as profissional_name, b.comissao_valor
-     FROM agendamentos b LEFT JOIN profissionais st ON st.id = b.profissional_id
+     FROM agendamentos b LEFT JOIN profissionais st ON st.id = b.profissional_id AND st.tenant_id = b.tenant_id
      WHERE b.tenant_id = ? AND b.scheduled_date = ? AND b.status = 'concluido'`,
     [tenant, dateISO],
   );
