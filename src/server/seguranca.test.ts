@@ -664,3 +664,26 @@ test("público: 10 agendamentos por hora por IP; consultório que não existe é
     assert.equal(n.n, 0, `${tabela} ganhou linha de um consultório que não existe`);
   }
 });
+
+test("consentimento: agendar com o telefone de um paciente já cadastrado não consente por ele", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarConsultorio(req, "Consultório Consente");
+  const { tipo, profissional } = await primeiros(req, loja.tenant);
+  // Paciente cadastrado pelo dono, sem consentimento registrado.
+  const painel = await req("POST", "/api/owner/agendamentos", {
+    nome: "Paciente Real", telefone: "(81) 94444-1234", tipo_id: tipo, profissional_id: profissional,
+    data: proximoDiaUtil(), hora: "08:00",
+  }, loja.auth);
+  assert.equal(painel.status, 201, JSON.stringify(painel.body));
+  const anonimo = await req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, {
+    nome: "Outra Pessoa", telefone: "(81) 94444-1234", tipo_id: tipo, profissional_id: profissional,
+    data: proximoDiaUtil(), hora: "10:00", termo_aceito: true,
+  });
+  assert.equal(anonimo.status, 201, JSON.stringify(anonimo.body));
+  const pac = sqlite.prepare("SELECT name, consentimento_em FROM pacientes WHERE tenant_id = ? AND phone = '81944441234'").get(loja.tenant) as { name: string; consentimento_em: string };
+  assert.equal(pac.name, "Paciente Real");
+  assert.equal(pac.consentimento_em, "", "o anônimo gravou consentimento no cadastro do paciente");
+  // O aceite de quem marcou fica no agendamento dele.
+  const ag = sqlite.prepare("SELECT termo_aceito FROM agendamentos WHERE identifier = ? AND tenant_id = ?").get(anonimo.body.identifier, loja.tenant) as { termo_aceito: number };
+  assert.equal(ag.termo_aceito, 1);
+});

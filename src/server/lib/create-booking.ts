@@ -10,8 +10,10 @@
  * FACIN_PIX_* do Worker só vale para o tenant piloto.
  *
  * Consentimento (LGPD art. 11): o aceite fica gravado com data/hora e a
- * versão do termo, no agendamento e no paciente. Agendamento feito pelo
- * painel NUNCA grava o aceite: o consultório não consente pelo paciente.
+ * versão do termo no agendamento, e no paciente só quando ele nasceu deste
+ * agendamento (um anônimo com o telefone de outra pessoa não consente por
+ * ela). Agendamento feito pelo painel NUNCA grava o aceite: o consultório
+ * não consente pelo paciente.
  */
 import { get, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidTimeBR, isValidPhoneBR, minutesToTime } from "../../shared/format.ts";
@@ -131,6 +133,7 @@ export async function createBooking(
     "SELECT id, name FROM pacientes WHERE tenant_id = ? AND phone = ?",
     [tenant, telefone],
   );
+  const pacienteNovo = !paciente;
   if (!paciente) {
     const res = await run(
       "INSERT INTO pacientes (tenant_id, name, email, phone) VALUES (?, ?, ?, ?)",
@@ -142,7 +145,10 @@ export async function createBooking(
     // pública, quem digita o telefone de outra pessoa não troca o nome dela.
     await run("UPDATE pacientes SET name = ? WHERE id = ? AND tenant_id = ?", [nome, paciente.id, tenant]);
   }
-  if (aceitou) {
+  // No cadastro do paciente, o aceite só entra quando é ele quem acabou de
+  // ser criado por este agendamento. Quem digita o telefone de um paciente
+  // já cadastrado não consente em nome dele: o aceite fica só no agendamento.
+  if (aceitou && pacienteNovo) {
     await run(
       "UPDATE pacientes SET consentimento_em = datetime('now'), consentimento_versao = ? WHERE id = ? AND tenant_id = ?",
       [TERMO_VERSAO, paciente.id, tenant],

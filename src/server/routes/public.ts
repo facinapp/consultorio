@@ -245,7 +245,7 @@ publicRoutes.post("/api/public/agendamentos", async (c) => {
 
 /**
  * Consulta de um agendamento pelo próprio paciente: exige o telefone E o
- * código (AGD-N). Só o telefone não basta: telefone é enumerável, e saber
+ * código (AGD-N-XXXXXX, com final aleatório). Só o telefone não basta: telefone é enumerável, e saber
  * que alguém é paciente de um consultório (e de qual tipo de consulta) já é
  * dado de saúde. Resposta mínima (`agendamentoPublico`).
  */
@@ -266,7 +266,7 @@ publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
 publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const identifier = c.req.param("id");
+  const identifier = String(c.req.param("id") ?? "").trim().toUpperCase();
   const body = await c.req.json().catch(() => null) as { telefone?: string } | null;
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
@@ -287,7 +287,7 @@ publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
 publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const identifier = c.req.param("id");
+  const identifier = String(c.req.param("id") ?? "").trim().toUpperCase();
   const body = await c.req.json().catch(() => null) as {
     telefone?: string; data?: string; hora?: string; profissional_id?: number;
   } | null;
